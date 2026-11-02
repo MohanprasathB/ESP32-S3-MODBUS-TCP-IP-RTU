@@ -1,8 +1,17 @@
 // Web Server Handlers
-// HTML stored in Flash memory (PROGMEM) to save RA
+// HTML stored in Flash memory (PROGMEM) to save RAM
 
 #pragma once
 #include <pgmspace.h>
+#include <WebServer.h>
+#include <ArduinoJson.h>
+#include <Update.h>
+#include "config.h"
+#include "settings.h"
+
+extern WebServer     server;
+extern bool          restartPending;
+extern unsigned long restartAt;
 
 const char GATEWAY_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
@@ -102,25 +111,32 @@ body{
  
 /* ---------- tabs ---------- */
 .tabs{
-  display:grid;grid-template-columns:repeat(4,1fr);gap:.3rem;
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));   /* 3 equal tabs */
+  gap:.35rem;
   padding:.3rem;margin-bottom:1.5rem;
   background:var(--surface2);border:1px solid var(--border);border-radius:10px;
 }
 .tab{
-  display:flex;align-items:center;justify-content:center;gap:.4rem;
-  padding:.55rem .3rem;border:none;border-radius:7px;
+  display:flex;align-items:center;justify-content:center;
+  gap:.5rem;                                       /* icon-to-text gap */
+  min-width:0;
+  padding:.6rem .5rem;border:none;border-radius:7px;
   background:transparent;color:var(--sub);
-  font:600 .8rem inherit;font-family:inherit;cursor:pointer;
+  font-family:inherit;font-size:.85rem;font-weight:600;
+  line-height:1;letter-spacing:.03em;white-space:nowrap;
+  cursor:pointer;
   transition:background .2s,color .2s,box-shadow .2s;
 }
-.tab svg{flex:none}
+.tab svg{flex:none;width:15px;height:15px}
+.tab span{display:block;overflow:hidden;text-overflow:ellipsis}
 .tab:hover{color:var(--text)}
 .tab[aria-selected="true"]{
   background:linear-gradient(135deg,#3b82f6,#2563eb);color:#fff;
   box-shadow:0 3px 12px rgba(59,130,246,.35);
 }
 .tab:focus-visible,.btn:focus-visible,.dz:focus-visible,.eye-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-@media (max-width:420px){.tab span{display:none}}
+@media (max-width:360px){.tab svg{display:none}}   /* keep the text, drop the icon on tiny screens */
  
 .panel{display:none}
 .panel.on{display:block}
@@ -179,8 +195,9 @@ body{
   background:var(--surface2);cursor:pointer;transition:border-color .2s,background .2s;margin:0;
 }
 .opt input{position:absolute;left:.8rem;top:.85rem;margin:0;accent-color:var(--accent);width:auto}
-.opt b{font-size:.84rem;color:var(--text);font-weight:600}
-.opt small{font-size:.72rem;color:var(--sub);font-weight:500}
+.field .opt{display:flex;flex-direction:column;align-items:flex-start;gap:.2rem;margin:0;font-size:inherit;color:inherit}
+.opt b{display:block;font-size:.84rem;line-height:1.25;color:var(--text);font-weight:600}
+.opt small{display:block;font-size:.72rem;line-height:1.3;color:var(--sub);font-weight:500}
 .opt:hover{border-color:#475569}
 .opt:has(input:checked){border-color:var(--accent);background:rgba(59,130,246,.1)}
 .opt:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
@@ -365,9 +382,6 @@ body{
       <button type="button" class="tab" role="tab" id="t-srv" aria-selected="false" aria-controls="p-srv" onclick="showTab('srv')">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><line x1="6" y1="7" x2="6.01" y2="7"/><line x1="6" y1="17" x2="6.01" y2="17"/></svg><span>Server</span>
       </button>
-      <button type="button" class="tab" role="tab" id="t-loc" aria-selected="false" aria-controls="p-loc" onclick="showTab('loc')">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg><span>Local</span>
-      </button>
       <button type="button" class="tab" role="tab" id="t-fota" aria-selected="false" aria-controls="p-fota" onclick="showTab('fota')">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg><span>FOTA</span>
       </button>
@@ -384,7 +398,7 @@ body{
             <select id="mode" onchange="updateMode()">
               <option value="wifi">Wi-Fi</option>
               <option value="ethernet">Ethernet</option>
-              <option value="lte">LTE (SIM)</option>
+              <option value="lte">LTE</option>
               <option value="both">Wi-Fi + Ethernet</option>
               <option value="wifi_lte">Wi-Fi + LTE</option>
               <option value="ethernet_lte">Ethernet + LTE</option>
@@ -518,9 +532,9 @@ body{
           <span class="lab">Connection security</span>
           <div class="opt-grid" role="radiogroup" aria-label="Connection security">
             <label class="opt"><input type="radio" name="srvMode" value="plain" checked onchange="updateServerMode()"><b>Unencrypted</b><small>Port 1883</small></label>
-            <label class="opt"><input type="radio" name="srvMode" value="auth" onchange="updateServerMode()"><b>Authentication</b><small>Port 1883 + user / pass</small></label>
+            <label class="opt"><input type="radio" name="srvMode" value="auth" onchange="updateServerMode()"><b>Authentication</b><small>Port 1883 + Username / Password</small></label>
             <label class="opt"><input type="radio" name="srvMode" value="tls" onchange="updateServerMode()"><b>TLS / SSL</b><small>Port 8883</small></label>
-            <label class="opt"><input type="radio" name="srvMode" value="tlsauth" onchange="updateServerMode()"><b>Authenticated TLS / SSL</b><small>Port 8883 + user / pass</small></label>
+            <label class="opt"><input type="radio" name="srvMode" value="tlsauth" onchange="updateServerMode()"><b>Authenticated TLS / SSL</b><small>Port 8883 + Username / Password</small></label>
           </div>
         </div>
  
@@ -556,41 +570,6 @@ body{
         <div class="buttons">
           <button type="button" class="btn btn-primary" id="srvBtn" onclick="saveServer()">
             <span class="lbl">Save server settings</span><div class="spin"></div>
-          </button>
-        </div>
-      </form>
-    </div>
- 
-    <!-- =============== LOCAL =============== -->
-    <div class="panel" id="p-loc" role="tabpanel" aria-labelledby="t-loc">
-      <form onsubmit="return false">
-        <div class="section-label">Modbus RTU</div>
-        <div class="switch-row">
-          <div><b>Enable Modbus RTU</b><small>Serial (RS-485) interface</small></div>
-          <label class="switch"><input type="checkbox" id="rtuOn" checked aria-label="Enable Modbus RTU"><i></i></label>
-        </div>
- 
-        <div class="divider"><span>Modbus TCP/IP</span></div>
-        <div class="switch-row">
-          <div><b>Enable Modbus TCP/IP</b><small>Over the Ethernet port</small></div>
-          <label class="switch"><input type="checkbox" id="tcpOn" checked onchange="updateLocal()" aria-label="Enable Modbus TCP/IP"><i></i></label>
-        </div>
- 
-        <div id="tcpBody">
-          <div class="radio-group">
-            <label><input type="radio" name="tcpip" value="dhcp" checked onchange="updateLocal()"> DHCP</label>
-            <label><input type="radio" name="tcpip" value="static" onchange="updateLocal()"> Static IP</label>
-          </div>
-          <div id="tcpStatic" class="section">
-            <div class="field"><label for="tcpIp">IP address</label><div class="input-wrap"><input type="text" id="tcpIp" placeholder="192.168.1.120" inputmode="decimal"></div></div>
-            <div class="field"><label for="tcpMask">Subnet mask</label><div class="input-wrap"><input type="text" id="tcpMask" placeholder="255.255.255.0" inputmode="decimal"></div></div>
-            <div class="field"><label for="tcpGw">Gateway</label><div class="input-wrap"><input type="text" id="tcpGw" placeholder="192.168.1.1" inputmode="decimal"></div></div>
-          </div>
-        </div>
- 
-        <div class="buttons">
-          <button type="button" class="btn btn-primary" id="locBtn" onclick="saveLocal()">
-            <span class="lbl">Save local settings</span><div class="spin"></div>
           </button>
         </div>
       </form>
@@ -655,7 +634,7 @@ function $(id){return document.getElementById(id)}
  
 /* ---------------- constants ---------------- */
 var MAX_CERT = 16384;     // bytes per certificate / key
-var MAX_FW   = 1966080;   // bytes; keep at or below the OTA partition size
+var MAX_FW   = 6553600;   // bytes; "Default 16MB" app partition (0x640000)
 var FW_MAGIC = 0xE9;      // first byte of an ESP32 application image
  
 var MODE_LABELS={
@@ -697,7 +676,7 @@ function parts(m){
 }
  
 /* ---------------- ui helpers ---------------- */
-var TABS=['net','srv','loc','fota'];
+var TABS=['net','srv','fota'];
 function showTab(id){
   TABS.forEach(function(k){
     var on=(k===id);
@@ -987,31 +966,6 @@ function saveServer(){
   postJson('/save_server',cfg,'srvBtn','Server settings saved');
 }
  
-/* ---------------- local tab ---------------- */
-function updateLocal(){
-  var on=$("tcpOn").checked, st=selVal('tcpip')==='static';
-  $("tcpBody").style.opacity=on?'1':'.45';
-  var radios=document.getElementsByName('tcpip');
-  for(var i=0;i<radios.length;i++) radios[i].disabled=!on;
-  $("tcpStatic").style.display=(on&&st)?"block":"none";
-}
- 
-function saveLocal(){
-  clearInvalid();
-  var tcp=$("tcpOn").checked, mode=selVal('tcpip');
-  var ip=$("tcpIp").value.trim(), mask=$("tcpMask").value.trim(), gw=$("tcpGw").value.trim();
-  if(tcp && mode==='static'){
-    if(!isIPv4(ip))   return fail('tcpIp',"Modbus TCP IP address is not a valid IPv4 address");
-    if(!isMask(mask)) return fail('tcpMask',"Modbus TCP subnet mask is not valid, for example 255.255.255.0");
-    if(!isIPv4(gw))   return fail('tcpGw',"Modbus TCP gateway is not a valid IPv4 address");
-  }
-  var cfg={
-    modbus_rtu:{ enabled:$("rtuOn").checked },
-    modbus_tcp:{ enabled:tcp, ip_mode:mode, ip:ip, netmask:mask, gateway:gw }
-  };
-  postJson('/save_local',cfg,'locBtn','Local settings saved');
-}
- 
 /* ---------------- fota tab ---------------- */
 var fwFile=null;
  
@@ -1170,17 +1124,6 @@ function renderStatus(id,cfg){
     rows.push(['Port',cfg.mqtt.port]);
     if(cfg.mqtt.username) rows.push(['Username',cfg.mqtt.username]);
   }
-  if(cfg.modbus_rtu || cfg.modbus_tcp){
-    rows.push({group:'Local'});
-    if(cfg.modbus_rtu) rows.push(['Modbus RTU',cfg.modbus_rtu.enabled?'Enabled':'Disabled']);
-    if(cfg.modbus_tcp){
-      rows.push(['Modbus TCP',cfg.modbus_tcp.enabled?'Enabled':'Disabled']);
-      if(cfg.modbus_tcp.enabled){
-        rows.push(['TCP IP mode',cfg.modbus_tcp.ip_mode]);
-        if(cfg.modbus_tcp.ip_mode==='static') rows.push(['TCP IP',cfg.modbus_tcp.ip]);
-      }
-    }
-  }
   addRows(box,rows);
 }
  
@@ -1223,112 +1166,277 @@ updateMode();
 updateSecurity();
 updateIPMode();
 updateServerMode();
-updateLocal();
 loadStatus();
 </script>
 </body>
 </html>
 )rawliteral";
- 
-
-// Send HTML from Flash memory
-void handleRoot() {
-  server.send_P(200, "text/html", GATEWAY_HTML);
+// ═════════════════════════════════════════════════════════════════════════════
+//  Handlers
+// ═════════════════════════════════════════════════════════════════════════════
+static inline void scheduleRestart(unsigned long delayMs = 800) {
+    restartPending = true;
+    restartAt = millis() + delayMs;       // loop() restarts after the HTTP reply has gone out
 }
 
-void handleSave() {
-  if (server.hasArg("plain")) {
-    String body = server.arg("plain");
-    
-    StaticJsonDocument<1024> doc;
-    DeserializationError error = deserializeJson(doc, body);
-    
-    if (error) {
-      server.send(400, "application/json", "{\"success\":false,\"message\":\"Invalid JSON\"}");
-      return;
+static void sendResult(int code, bool ok, const String& msg) {
+    String out = String("{\"success\":") + (ok ? "true" : "false") + ",\"message\":\"";
+    for (size_t i = 0; i < msg.length(); i++) {
+        char c = msg[i];
+        if (c == '"' || c == '\\') out += '\\';
+        if ((uint8_t)c >= 0x20) out += c;
     }
-    
-    // Update configuration
-    currentConfig.mode = doc["mode"].as<String>();
-    currentConfig.priority = doc["priority"].as<String>();
-    currentConfig.timeout = doc["timeout"] | 20;
-    
-    currentConfig.wifi_ssid = doc["wifi"]["ssid"].as<String>();
-    currentConfig.wifi_security = doc["wifi"]["security"].as<String>();
-    currentConfig.wifi_password = doc["wifi"]["password"].as<String>();
-    
-    currentConfig.eth_ip_mode = doc["ethernet"]["ip_mode"].as<String>();
-    currentConfig.eth_ip = doc["ethernet"]["ip"].as<String>();
-    currentConfig.eth_netmask = doc["ethernet"]["netmask"].as<String>();
-    currentConfig.eth_gateway = doc["ethernet"]["gateway"].as<String>();
-    currentConfig.eth_dns = doc["ethernet"]["dns"].as<String>();
-    
-    // Save to NVS
-    saveConfiguration();
-    
-    Serial.println("\n📌 Save & Connect button pressed - saving new configuration");
-    
-    // Send response first
-    server.send(200, "application/json", "{\"success\":true,\"message\":\"Configuration saved, connecting with new credentials\"}");
-    
-    // Small delay to ensure response is sent
-    delay(100);
-    
-    // Exit AP mode and connect with NEW credentials
-    exitAPMode();
-  } else {
-    server.send(400, "application/json", "{\"success\":false,\"message\":\"No data received\"}");
-  }
+    out += "\"}";
+    server.send(code, "application/json", out);
 }
 
+static bool validIPv4(const String& s) {
+    IPAddress ip;
+    return s.length() > 0 && ip.fromString(s);
+}
+
+// ---- GET / ---------------------------------------------------------------------
+void handleRoot() {
+    server.send_P(200, "text/html", GATEWAY_HTML);
+}
+
+// ---- POST /save  (Network tab: WiFi / Ethernet / both) ---------------------------
+void handleSave() {
+    if (!server.hasArg("plain")) { sendResult(400, false, "No data received"); return; }
+
+    DynamicJsonDocument doc(3072);
+    if (deserializeJson(doc, server.arg("plain"))) { sendResult(400, false, "Invalid JSON"); return; }
+
+    NetworkConfig n;
+    n.mode     = doc["mode"] | "wifi";
+    n.priority = doc["priority"] | "";
+    n.timeout  = doc["timeout"] | 20;
+    n.wifi_ssid     = doc["wifi"]["ssid"]     | "";
+    n.wifi_security = doc["wifi"]["security"] | "closed";
+    n.wifi_password = doc["wifi"]["password"] | "";
+    n.eth_ip_mode   = doc["ethernet"]["ip_mode"] | "dhcp";
+    n.eth_ip        = doc["ethernet"]["ip"]      | "";
+    n.eth_netmask   = doc["ethernet"]["netmask"] | "";
+    n.eth_gateway   = doc["ethernet"]["gateway"] | "";
+    n.eth_dns       = doc["ethernet"]["dns"]     | "";
+    n.lte_apn        = doc["lte"]["apn"]      | "";
+    n.lte_username   = doc["lte"]["username"] | "";
+    n.lte_password   = doc["lte"]["password"] | "";
+    n.lte_auth      = doc["lte"]["auth"]      | "auto";
+    n.lte_pin       = doc["lte"]["pin"]       | "";
+    n.lte_network_pref = doc["lte"]["network_pref"] | "auto";
+
+    // Validate mode
+    if (n.mode != "wifi" && n.mode != "ethernet" && n.mode != "lte" &&
+        n.mode != "both" && n.mode != "wifi_lte" && n.mode != "ethernet_lte" && n.mode != "all") {
+        sendResult(400, false, "Unknown network mode"); return;
+    }
+
+    // Validate priority for multi-interface modes
+    if (n.mode == "both") {
+        if (n.priority != "wifi_first" && n.priority != "ethernet_first") n.priority = "wifi_first";
+    } else if (n.mode == "wifi_lte") {
+        if (n.priority != "wifi_first" && n.priority != "lte_first") n.priority = "wifi_first";
+    } else if (n.mode == "ethernet_lte") {
+        if (n.priority != "ethernet_first" && n.priority != "lte_first") n.priority = "ethernet_first";
+    } else if (n.mode == "all") {
+        if (n.priority != "wifi_ethernet_lte" && n.priority != "wifi_lte_ethernet" &&
+            n.priority != "ethernet_wifi_lte" && n.priority != "ethernet_lte_wifi" &&
+            n.priority != "lte_wifi_ethernet" && n.priority != "lte_ethernet_wifi")
+            n.priority = "wifi_ethernet_lte";
+    } else {
+        n.priority = "";   // single-interface modes have no priority
+    }
+
+    bool useWifi = (n.mode == "wifi" || n.mode == "both" || n.mode == "wifi_lte" || n.mode == "all");
+    bool useEth  = (n.mode == "ethernet" || n.mode == "both" || n.mode == "ethernet_lte" || n.mode == "all");
+    bool useLte  = (n.mode == "lte" || n.mode == "wifi_lte" || n.mode == "ethernet_lte" || n.mode == "all");
+
+    if (useWifi) {
+        if (n.wifi_ssid.length() == 0) { sendResult(400, false, "Wi-Fi SSID is empty"); return; }
+        if (n.wifi_security != "open" && n.wifi_password.length() < 8) {
+            sendResult(400, false, "Wi-Fi password must contain at least 8 characters"); return;
+        }
+    }
+    if (useEth && n.eth_ip_mode == "static") {
+        if (!validIPv4(n.eth_ip) || !validIPv4(n.eth_netmask) || !validIPv4(n.eth_gateway) || !validIPv4(n.eth_dns)) {
+            sendResult(400, false, "Ethernet static settings are not valid IPv4 addresses"); return;
+        }
+    }
+    if (useLte) {
+        if ((n.lte_auth == "pap" || n.lte_auth == "chap") && n.lte_username.length() == 0) {
+            sendResult(400, false, "APN username is required for PAP / CHAP authentication"); return;
+        }
+        if (n.lte_pin.length() > 0 && (n.lte_pin.length() < 4 || n.lte_pin.length() > 8)) {
+            sendResult(400, false, "SIM PIN must be 4 to 8 digits"); return;
+        }
+    }
+
+    saveNetworkConfig(currentConfig, n);     // stores the OLD settings as "Previous" first
+    previousConfig = currentConfig;
+    currentConfig  = n;
+
+    Serial.println(F("\n[AP] Save & Connect - network configuration saved, restarting"));
+    sendResult(200, true, "Configuration saved, connecting with new credentials");
+    scheduleRestart();
+}
+
+// ---- POST /save_server  (Server tab: MQTT broker, security, certificates) --------
+static bool looksLikePem(const String& s, const char* tag) {
+    return s.indexOf(String("-----BEGIN ") + tag) >= 0 || (tag[0] == 'P' && s.indexOf("PRIVATE KEY-----") >= 0);
+}
+
+void handleSaveServer() {
+    if (!server.hasArg("plain")) { sendResult(400, false, "No data received"); return; }
+    String body = server.arg("plain");
+
+    DynamicJsonDocument doc(body.length() + 1024);
+    if (deserializeJson(doc, body)) { sendResult(400, false, "Invalid JSON (certificate too large?)"); return; }
+
+    MqttSettings m;
+    m.host     = doc["mqtt"]["host"] | "";
+    m.mode     = doc["mqtt"]["mode"] | "plain";
+    m.port     = doc["mqtt"]["port"] | 1883;
+    m.username = doc["mqtt"]["username"] | "";
+    m.password = doc["mqtt"]["password"] | "";
+
+    if (m.host.length() == 0) { sendResult(400, false, "MQTT host is empty"); return; }
+    if (m.mode != "plain" && m.mode != "auth" && m.mode != "tls" && m.mode != "tlsauth") {
+        sendResult(400, false, "Unknown connection security mode"); return;
+    }
+    if (m.port < 1 || m.port > 65535) { sendResult(400, false, "Invalid port"); return; }
+    if (m.usesAuth() && (m.username.length() == 0 || m.password.length() == 0)) {
+        sendResult(400, false, "Username and password are required"); return;
+    }
+
+    if (m.usesTls()) {
+        // TLS certificates disabled (no LittleFS partition)
+        // Using setInsecure() mode - encryption without cert verification
+        Serial.println("[AP] TLS mode: cert storage disabled, using insecure mode");
+    }
+
+    saveMqttSettings(m);
+    mqttSettings = m;
+    Serial.printf("[AP] Server settings saved: %s:%d (%s)\n", m.host.c_str(), m.port, m.mode.c_str());
+    sendResult(200, true, "Server settings saved");
+}
+
+// ---- POST /cancel  (Exit AP mode) --------------------------------------------------
 void handleCancel() {
-  Serial.println("\n📌 Cancel button pressed - exiting AP mode");
-  
-  // Send response first
-  server.send(200, "application/json", "{\"success\":true,\"message\":\"Exiting AP mode and reconnecting\"}");
-  
-  // Small delay to ensure response is sent
-  delay(100);
-  
-  // Exit AP mode and reconnect
-  exitAPMode();
+    Serial.println(F("\n[AP] Exit AP mode requested - restarting into normal operation"));
+    sendResult(200, true, "Exiting AP mode and reconnecting");
+    scheduleRestart();
+}
+
+// ---- GET /status ---------------------------------------------------------------------
+static void fillNet(JsonObject o, const NetworkConfig& c, bool withSecrets) {
+    o["mode"]     = c.mode;
+    o["priority"] = c.priority;
+    o["wifi"]["ssid"]     = c.wifi_ssid;
+    o["wifi"]["security"] = c.wifi_security;
+    if (withSecrets) o["wifi"]["password"] = c.wifi_password;
+    o["ethernet"]["ip_mode"] = c.eth_ip_mode;
+    o["ethernet"]["ip"]      = c.eth_ip;
+    o["ethernet"]["netmask"] = c.eth_netmask;
+    o["ethernet"]["gateway"] = c.eth_gateway;
+    o["ethernet"]["dns"]     = c.eth_dns;
+    o["lte"]["apn"]          = c.lte_apn;
+    o["lte"]["auth"]         = c.lte_auth;
+    o["lte"]["network_pref"] = c.lte_network_pref;
+    if (withSecrets) {
+        o["lte"]["username"] = c.lte_username;
+        o["lte"]["password"] = c.lte_password;
+        o["lte"]["pin"]      = c.lte_pin;
+    }
 }
 
 void handleStatus() {
-  StaticJsonDocument<2048> doc;
-  
-  // Current configuration
-  JsonObject current = doc.createNestedObject("current");
-  current["mode"] = currentConfig.mode;
-  current["priority"] = currentConfig.priority;
-  
-  JsonObject currentWifi = current.createNestedObject("wifi");
-  currentWifi["ssid"] = currentConfig.wifi_ssid;
-  currentWifi["security"] = currentConfig.wifi_security;
-  currentWifi["password"] = currentConfig.wifi_password;
-  
-  JsonObject currentEth = current.createNestedObject("ethernet");
-  currentEth["ip_mode"] = currentConfig.eth_ip_mode;
-  currentEth["ip"] = currentConfig.eth_ip;
-  currentEth["netmask"] = currentConfig.eth_netmask;
-  currentEth["gateway"] = currentConfig.eth_gateway;
-  currentEth["dns"] = currentConfig.eth_dns;
-  
-  // Previous configuration
-  if (previousConfig.mode.length() > 0) {
-    JsonObject previous = doc.createNestedObject("previous");
-    previous["mode"] = previousConfig.mode;
-    previous["priority"] = currentConfig.priority;
-    
-    JsonObject prevWifi = previous.createNestedObject("wifi");
-    prevWifi["ssid"] = previousConfig.wifi_ssid;
-    prevWifi["security"] = previousConfig.wifi_security;
-    
-    JsonObject prevEth = previous.createNestedObject("ethernet");
-    prevEth["ip_mode"] = previousConfig.eth_ip_mode;
-  }
-  
-  String response;
-  serializeJson(doc, response);
-  server.send(200, "application/json", response);
+    DynamicJsonDocument doc(3072);
+
+    JsonObject cur = doc.createNestedObject("current");
+    fillNet(cur, currentConfig, true);
+    cur["mqtt"]["host"]     = mqttSettings.host;
+    cur["mqtt"]["mode"]     = mqttSettings.mode;
+    cur["mqtt"]["port"]     = mqttSettings.port;
+    cur["mqtt"]["username"] = mqttSettings.usesAuth() ? mqttSettings.username : String("");
+
+    if (previousConfig.mode.length() > 0) {
+        JsonObject prev = doc.createNestedObject("previous");
+        fillNet(prev, previousConfig, false);
+    }
+
+    String out;
+    serializeJson(doc, out);
+    server.send(200, "application/json", out);
+}
+
+// ---- POST /fota  (multipart: password + firmware .bin) -------------------------------
+static bool   fotaAuthOk = false;
+static bool   fotaFailed = false;
+static String fotaMsg;
+static size_t fotaBytes  = 0;
+
+void handleFotaUpload() {
+    HTTPUpload& up = server.upload();
+
+    if (up.status == UPLOAD_FILE_START) {
+        fotaFailed = false; fotaMsg = ""; fotaBytes = 0;
+        fotaAuthOk = (server.arg("password") == FOTA_PASSWORD);
+        if (!fotaAuthOk) { fotaFailed = true; fotaMsg = "Wrong password"; return; }
+        Serial.printf("[FOTA] upload start: %s\n", up.filename.c_str());
+        if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+            fotaFailed = true; fotaMsg = String("Update.begin failed: ") + Update.errorString();
+        }
+
+    } else if (up.status == UPLOAD_FILE_WRITE) {
+        if (fotaFailed) return;
+        if (fotaBytes == 0 && up.currentSize > 0 && up.buf[0] != 0xE9) {   // ESP32 image magic
+            fotaFailed = true; fotaMsg = "Not a valid ESP32 firmware image";
+            Update.abort(); return;
+        }
+        if (Update.write(up.buf, up.currentSize) != up.currentSize) {
+            fotaFailed = true; fotaMsg = String("Flash write failed: ") + Update.errorString();
+            Update.abort(); return;
+        }
+        fotaBytes += up.currentSize;
+
+    } else if (up.status == UPLOAD_FILE_END) {
+        if (fotaFailed) return;
+        if (!Update.end(true)) {
+            fotaFailed = true; fotaMsg = String("Update failed: ") + Update.errorString();
+        } else {
+            Serial.printf("[FOTA] upload OK, %u bytes\n", (unsigned)fotaBytes);
+        }
+
+    } else if (up.status == UPLOAD_FILE_ABORTED) {
+        Update.abort();
+        fotaFailed = true; fotaMsg = "Upload aborted";
+    }
+}
+
+void handleFotaDone() {
+    server.sendHeader("Connection", "close");
+    if (fotaAuthOk && !fotaFailed && fotaBytes > 0) {
+        sendResult(200, true, "Firmware uploaded, restarting");
+        scheduleRestart(1000);
+    } else {
+        sendResult(fotaAuthOk ? 500 : 403, false, fotaMsg.length() ? fotaMsg : String("Update failed"));
+    }
+}
+
+// ---- captive portal: anything unknown -> portal page ---------------------------------
+void handleNotFound() {
+    server.sendHeader("Location", "http://192.168.4.1/");
+    server.send(302, "text/plain", "");
+}
+
+// ---- register every route on `server` ----------------------------------------------
+void registerWebRoutes() {
+    server.on("/",            HTTP_GET,  handleRoot);
+    server.on("/status",      HTTP_GET,  handleStatus);
+    server.on("/save",        HTTP_POST, handleSave);
+    server.on("/save_server", HTTP_POST, handleSaveServer);
+    server.on("/cancel",      HTTP_POST, handleCancel);
+    server.on("/fota",        HTTP_POST, handleFotaDone, handleFotaUpload);
+    server.onNotFound(handleNotFound);
 }

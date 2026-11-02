@@ -1,0 +1,123 @@
+#ifndef LTE_MQTT_MANAGER_H
+#define LTE_MQTT_MANAGER_H
+
+/*
+ * LteMqttManager
+ * ─────────────────────────────────────────────────────────────────────────────
+ * MQTT over the EC200U LTE modem using Quectel AT commands directly
+ * (AT+QMTOPEN / AT+QMTCONN / AT+QMTPUBEX / AT+QMTSUB).
+ *
+ * Used ONLY when currentConfig.mode == "lte".  All other modes (WiFi,
+ * Ethernet, WiFi+Ethernet, etc.) continue to use the existing MQTTManager
+ * (PubSubClient path).
+ *
+ * Public API mirrors MQTTManager so that Sarayu_Gateway.ino can call the same
+ * methods regardless of which path is active:
+ *
+ *   lteMqttMgr.configure(mqttSettings)
+ *   lteMqttMgr.reconnect()   → bool (true = connected)
+ *   lteMqttMgr.loop()        → pumps incoming URC data / calls callback
+ *   lteMqttMgr.publish(topic, message)
+ *   lteMqttMgr.connected()   → bool
+ *
+ * The class borrows the HardwareSerial* that NetManager already created for
+ * the modem (via netMgr.getLteSerial()).  It never creates its own serial.
+ *
+ * Incoming MQTT messages are delivered through the same callback type used by
+ * PubSubClient:  void cb(char* topic, uint8_t* payload, unsigned int length)
+ *
+ * AT command reference: Quectel EC200U AT Commands Manual v1.2, Chapter 10.
+ */
+
+#include <Arduino.h>
+#include "config.h"
+#include "settings.h"
+#include "net_manager.h"   // for netMgr.lteUp() / getLteSerial()
+
+// ─── Forward declaration of the callback type (same as PubSubClient) ─────────
+typedef void (*LteMqttCallback)(char* topic, uint8_t* payload, unsigned int length);
+
+// ─── Context index used for all Quectel MQTT AT commands ─────────────────────
+#define QMT_CTX  0   // AT+QMTOPEN=0,… / AT+QMTCONN=0,… etc.
+
+class LteMqttManager {
+public:
+    // ── lifecycle ──────────────────────────────────────────────────────────
+    void configure(const MqttSettings& s);
+    void setCallback(LteMqttCallback cb);
+
+    // Attempt (re)connection if not already connected.
+    // Returns true immediately if already connected.
+    // Non-blocking: enforces a RECONNECT_INTERVAL between attempts.
+    bool reconnect();
+
+    // Must be called every loop() iteration.
+    // Reads URCs from the modem and fires the callback for any
+    // +QMTRECV: messages that arrive.
+    void loop();
+
+    // Publish a message on a topic (QoS 0, no retain).
+    // No-op if not connected.
+    void publish(const char* topic, const char* message);
+
+    bool connected() const { return _connected; }
+
+private:
+    // ── state ──────────────────────────────────────────────────────────────
+    MqttSettings     _s;
+    LteMqttCallback  _cb          = nullptr;
+    bool             _connected   = false;
+    bool             _networkOpen = false;   // QMTOPEN succeeded
+    unsigned long    _lastAttempt = 0;
+
+    static const unsigned long RECONNECT_INTERVAL = 8000UL;
+
+    // ── AT helpers ─────────────────────────────────────────────────────────
+
+    // Return the HardwareSerial* from NetManager (same one used for TinyGSM).
+    // Returns nullptr when LTE is not up yet.
+    HardwareSerial* _serial() const;
+
+    // Drain stale bytes, send <cmd>\r\n, wait up to timeoutMs for a line
+    // containing <expect> (or "ERROR").  Returns the full response.
+    String _at(const String& cmd, const String& expect, uint32_t timeoutMs);
+
+    // Variant that sends cmd and waits for expect1 OR expect2.
+    // Returns the full response regardless of which matched.
+    String _at2(const String& cmd,
+                const String& expect1,
+                const String& expect2,
+                uint32_t timeoutMs);
+
+    // Configure modem MQTT parameters (version, keepalive, PDP context, SSL).
+    bool _configureMqttParams();
+
+    // Open the MQTT network connection (AT+QMTOPEN).
+    // Waits for the +QMTOPEN: 0,0 URC (up to 120 s per spec).
+    bool _openNetwork();
+
+    // Authenticate with the broker (AT+QMTCONN).
+    bool _connectBroker();
+
+    // Subscribe to all topics that the firmware needs.
+    void _subscribeAll();
+
+    // Subscribe a single topic (QoS 0).
+    bool _subscribe(const char* topic);
+
+    // Parse +QMTRECV: and fire the registered callback.
+    void _dispatchIncoming(const String& line);
+
+    // Publish helper that sends the two-step QMTPUBEX sequence.
+    bool _publishRaw(const char* topic,
+                     const uint8_t* data,
+                     size_t length);
+
+    // Close and reset state so a fresh reconnect can start.
+    void _closeAll();
+};
+
+// ─── Global instance (defined in lte_mqtt_manager.cpp) ───────────────────────
+extern LteMqttManager lteMqttMgr;
+
+#endif // LTE_MQTT_MANAGER_H
