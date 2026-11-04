@@ -513,6 +513,13 @@ void NetManager::_stopLte() {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 void NetManager::_selectDefault() {
+    // STICKY: while the current data link is still connected, keep it. Another
+    // interface that comes up later (e.g. Ethernet held up only for Modbus TCP
+    // while LTE carries the cloud session) must NOT take over data publishing.
+    // The priority order is applied only when there is no usable active link:
+    // at power-on, or after the active link was lost.
+    if (strcmp(_active, "none") != 0 && _isInterfaceConnected(_active)) return;
+
     const char* chosen = "none";
 
     for (int i = 0; i < _ifaceCount; i++) {

@@ -18,8 +18,10 @@
 //    - Single mode: Retries that interface every 20s.
 //    - Multi mode: Tries interfaces sequentially based on priority, cycling.
 //    - After power-on reset, follows the same priority-based strategy.
-//    - Once connected, monitors all enabled interfaces and switches to the
-//      preferred one if it comes online.
+//    - Once connected, the active data link is kept until it is lost; an
+//      interface that comes up later (e.g. Ethernet held for Modbus TCP) does
+//      not take over. The priority order is re-applied at power-on and after
+//      the active link drops.
 // ─────────────────────────────────────────────────────────────────────────────
 #include <WiFi.h>
 #include <ETH.h>
