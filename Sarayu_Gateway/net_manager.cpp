@@ -25,6 +25,17 @@ bool NetManager::ethUp() const {
            ETH.localIP() != IPAddress(0, 0, 0, 0);
 }
 
+// Physical-link status that ignores the mode flag (_useEth / _useWifi).
+// Used for the secondary Modbus-TCP interface alongside LTE.
+bool NetManager::ethLinkUp() const {
+    return _ethStarted && ETH.linkUp() &&
+           ETH.localIP() != IPAddress(0, 0, 0, 0);
+}
+bool NetManager::wifiLinkUp() const {
+    return WiFi.status() == WL_CONNECTED &&
+           WiFi.localIP() != IPAddress(0, 0, 0, 0);
+}
+
 bool NetManager::lteUp() const {
 #if LTE_AVAILABLE
     return _useLte && _lteGprsConnected;
@@ -121,6 +132,9 @@ void NetManager::_startWifi() {
         Serial.println(F("[NET] WiFi selected but no SSID stored — WiFi stays off"));
         return;
     }
+    // Already associated (e.g. held up for Modbus TCP while another interface
+    // was being tried): don't tear the link down by re-running begin().
+    if (WiFi.status() == WL_CONNECTED && WiFi.getMode() == WIFI_STA) return;
     WiFi.persistent(false);
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(false);
@@ -143,6 +157,9 @@ void NetManager::_stopWifi() {
 }
 
 void NetManager::_startEth() {
+    // Already running (held up for Modbus TCP while another interface was being
+    // tried): keep it, a second ETH.begin() would reset the link.
+    if (_ethStarted) return;
     Serial.println(F("[NET] Starting W5500 Ethernet"));
     bool ok;
 #if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 1, 0)
@@ -157,6 +174,7 @@ void NetManager::_startEth() {
         return;
     }
     _ethStarted = true;
+    _ethStartMs = millis();
 
     if (currentConfig.eth_ip_mode == "static") {
         IPAddress ip, gw, mask, dns;
@@ -231,6 +249,11 @@ void NetManager::_startLte() {
                       LTE_TX_PIN, LTE_RX_PIN, LTE_UART_NUM, LTE_BAUD_RATE,
                       currentConfig.lte_apn.length() ? currentConfig.lte_apn.c_str() : "(none)");
         _lteSerial = new HardwareSerial(LTE_UART_NUM);
+        // The default UART RX buffer is only 256 bytes. A burst of incoming MQTT
+        // messages (+QMTRECV, up to ~4 KB for a Setconfig) arriving while the
+        // main loop is busy overflows it and bytes are silently lost. Must be
+        // set BEFORE begin().
+        _lteSerial->setRxBufferSize(8192);
         _lteSerial->begin(LTE_BAUD_TABLE[0], SERIAL_8N1, LTE_RX_PIN, LTE_TX_PIN);
         _lteModem  = new TinyGsm(*_lteSerial);
         _lteClient = new TinyGsmClient(*_lteModem);
@@ -535,8 +558,8 @@ void NetManager::begin() {
 void NetManager::_tryNextInterface() {
     // If we were trying an interface, stop it first
     if (strcmp(_tryingInterface, "none") != 0) {
-        if (strcmp(_tryingInterface, "WiFi") == 0)          _stopWifi();
-        else if (strcmp(_tryingInterface, "Ethernet") == 0) _stopEth();
+        if (strcmp(_tryingInterface, "WiFi") == 0)          _releaseWifi();
+        else if (strcmp(_tryingInterface, "Ethernet") == 0) _releaseEth();
         else if (strcmp(_tryingInterface, "LTE") == 0)       _stopLte();
     }
 
@@ -558,19 +581,21 @@ void NetManager::_tryNextInterface() {
                   next, (int)(NETWORK_TIMEOUT_MS / 1000));
 
     // STOP all other interfaces before starting this one
+    // _releaseEth()/_releaseWifi() skip an interface that Modbus TCP is holding
+    // up (see holdSecondary), so the rotation no longer kills it.
     if (strcmp(next, "WiFi") == 0) {
-        _stopEth();
+        _releaseEth();
         _stopLte();
         _startWifi();
         _lastWifiTry = _connectStartTime;
     } else if (strcmp(next, "Ethernet") == 0) {
-        _stopWifi();
+        _releaseWifi();
         _stopLte();
         _startEth();
         _lastEthTry = _connectStartTime;
     } else if (strcmp(next, "LTE") == 0) {
-        _stopWifi();
-        _stopEth();
+        _releaseWifi();
+        _releaseEth();
         _startLte();
         _lastLteTry = _connectStartTime;
     }
@@ -652,17 +677,40 @@ void NetManager::reconnectWifi() {
 // ─── Secondary interface helpers (for Modbus TCP alongside LTE) ──────────────
 
 void NetManager::ensureWifi() {
-    if (wifiUp()) return;
+    // Use physical-link status (not wifiUp(), which is gated by _useWifi).
+    if (wifiLinkUp()) return;
+    // The connection engine is already bringing WiFi up as the main link.
+    if (strcmp(_tryingInterface, "WiFi") == 0) return;
     if (currentConfig.wifi_ssid.length() == 0) {
         Serial.println(F("[NET] ensureWifi: no SSID stored, skipping"));
         return;
     }
+    // (Re)start the association. The caller rate-limits this to every 10s,
+    // so calling _startWifi() again on a failed/pending attempt simply
+    // re-issues WiFi.begin() with the stored credentials — safe and recovers
+    // from a stuck association.
     Serial.println(F("[NET] ensureWifi: starting WiFi for Modbus TCP"));
     _startWifi();
 }
 
 void NetManager::ensureEth() {
-    if (ethUp()) return;
-    Serial.println(F("[NET] ensureEth: starting ETH for Modbus TCP"));
-    _startEth();
+    // Use physical-link status (not ethUp(), which is gated by _useEth).
+    if (ethLinkUp()) return;
+    // The connection engine is already bringing Ethernet up as the main link.
+    if (strcmp(_tryingInterface, "Ethernet") == 0) return;
+
+    if (!_ethStarted) {
+        // Not started yet — start it.
+        Serial.println(F("[NET] ensureEth: starting ETH for Modbus TCP"));
+        _startEth();
+    } else if ((millis() - _ethStartMs > 15000UL) &&
+               (!ETH.linkUp() || ETH.localIP() == IPAddress(0, 0, 0, 0))) {
+        // (>15 s since ETH.begin(): give DHCP time before declaring it stuck.)
+        // Started but stuck with no link / no DHCP lease — tear down and
+        // restart so a replugged cable or late DHCP can recover.
+        Serial.println(F("[NET] ensureEth: ETH started but no IP — restarting"));
+        ETH.end();
+        _ethStarted = false;
+        _startEth();
+    }
 }

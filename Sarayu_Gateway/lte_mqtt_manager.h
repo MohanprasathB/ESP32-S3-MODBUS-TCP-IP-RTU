@@ -105,6 +105,28 @@ private:
     // Subscribe a single topic (QoS 0).
     bool _subscribe(const char* topic);
 
+    // ── Incoming-message (URC) queue ────────────────────────────────────────
+    // The modem pushes "+QMTRECV:" lines at any time, including while an AT
+    // command (e.g. a publish reply) is waiting for its own response. Those
+    // lines used to be read and thrown away by the AT helpers, so when several
+    // requests arrived back-to-back only the first was answered. Now every AT
+    // helper stashes any +QMTRECV it sees; loop() dispatches them afterwards.
+    // Sized for "read all groups" bursts: 20 RTU + 20 TCP requests can land
+    // while the first reply is still being published. Entries are tiny for
+    // Readconfig ("1"), large for Setconfig, so a byte budget guards the heap.
+    static const uint8_t URC_QUEUE_SIZE = 48;
+    static const size_t  URC_QUEUE_MAX_BYTES = 60000;
+    String  _urcQueue[URC_QUEUE_SIZE];
+    uint8_t _urcHead  = 0;
+    uint8_t _urcCount = 0;
+    size_t  _urcBytes = 0;
+    String  _lineBuf;                         // partial line carried across reads
+
+    void _pushUrc(const String& line);
+    void _stashUrcs(const String& text);      // pull +QMTRECV/+QMTSTAT out of raw text
+    void _handleLine(String line);            // one complete line from loop()
+    void _drainUrcQueue();                    // dispatch queued messages in order
+
     // Parse +QMTRECV: and fire the registered callback.
     void _dispatchIncoming(const String& line);
 

@@ -51,6 +51,7 @@ struct MqttSettings {
 // ---- local (Modbus) ---------------------------------------------------------------
 struct LocalSettings {
     bool     rtu_enabled = true;
+    uint8_t  protocol    = 0;    // 0=RTU+TCP  1=RTU only  2=TCP only (AC4A88/protocol)
     uint16_t tcp_port  = 502;    // Modbus TCP port — default 502 until ModbusTCPMode overrides
     uint8_t  tcp_iface = 0;      // 0=ETH (default)  1=WiFi — set via ModbusTCPMode
 };
@@ -59,6 +60,10 @@ extern NetworkConfig currentConfig;
 extern NetworkConfig previousConfig;
 extern MqttSettings  mqttSettings;
 extern LocalSettings localSettings;
+
+// Protocol selection helpers (AC4A88/protocol): 0=both, 1=RTU only, 2=TCP only.
+inline bool rtuProtocolOn() { return localSettings.protocol == 0 || localSettings.protocol == 1; }
+inline bool tcpProtocolOn() { return localSettings.protocol == 0 || localSettings.protocol == 2; }
 
 // Returns true when the Modbus TCP interface choice has been configured.
 inline bool tcpIfaceConfigured() { return localSettings.tcp_iface <= 1; }
@@ -181,6 +186,8 @@ inline void loadLocalSettings() {
     Preferences p;
     p.begin("local", true);
     localSettings.rtu_enabled = p.getBool("rtu", true);
+    localSettings.protocol    = (uint8_t)p.getUChar("protocol", 0);
+    if (localSettings.protocol > 2) localSettings.protocol = 0;
     localSettings.tcp_port    = (uint16_t)p.getUShort("tcp_port", 502);   // default 502
     localSettings.tcp_iface   = (uint8_t)p.getUChar("tcp_iface", 0);      // default ETH
     p.end();
@@ -189,9 +196,21 @@ inline void saveLocalSettings(const LocalSettings& s) {
     Preferences p;
     p.begin("local", false);
     p.putBool  ("rtu",       s.rtu_enabled);
+    p.putUChar ("protocol",  s.protocol);
     p.putUShort("tcp_port",  s.tcp_port);
     p.putUChar ("tcp_iface", s.tcp_iface);
     p.end();
+}
+
+// Erase the stored Modbus TCP port/interface and fall back to defaults (502, ETH).
+inline void eraseTcpModeSettings() {
+    Preferences p;
+    p.begin("local", false);
+    p.remove("tcp_port");
+    p.remove("tcp_iface");
+    p.end();
+    localSettings.tcp_port  = 502;
+    localSettings.tcp_iface = 0;
 }
 
 // ───────────────────────── Modbus RTU group configs ─────────────────────────────

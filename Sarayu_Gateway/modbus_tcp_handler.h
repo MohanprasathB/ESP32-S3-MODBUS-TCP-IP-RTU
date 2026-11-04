@@ -45,6 +45,11 @@ public:
     void publishData(void (*publishFn)(const char*, const char*), unsigned long publishInterval);
     void abortPublish();
 
+    // Mark every tag "no valid reading" so nothing stale is published. Called
+    // while polling is not possible (interface down) — the last good values
+    // stay in RAM but are never sent until a fresh read succeeds.
+    void invalidateAll();
+
     // Read config back (reply with raw CSV from RAM).
     void publishGroupConfig(PubSubClient& mqttClient, int groupIndex);
     void publishGroupConfig(void (*publishFn)(const char*, const char*), int groupIndex);

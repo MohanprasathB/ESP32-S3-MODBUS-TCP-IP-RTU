@@ -57,9 +57,6 @@ bool MQTTManager::reconnect() {
     }
 
     if (ok) {
-        mqtt.subscribe(WIFI);
-        yield();
-
         Serial.printf("[MQTT] subscribing %d RTU + %d TCP group topics, freeHeap=%u\n",
                       MODBUS_GROUP_COUNT * 3, MODBUS_GROUP_COUNT * 3, (unsigned)ESP.getFreeHeap());
 
@@ -97,11 +94,13 @@ bool MQTTManager::reconnect() {
         mqtt.subscribe(LOCATION_DETAILS);       yield();
         mqtt.subscribe(TEST_TOPIC);             yield();
         mqtt.subscribe(VERSION_TOPIC);          yield();
-        mqtt.subscribe(RESET_CONFIG);           yield();
+        mqtt.subscribe(RESET_CONFIG_RTU);       yield();
+        mqtt.subscribe(RESET_CONFIG_TCP);       yield();
         mqtt.subscribe(MODBUS_TCP_TOPIC);        yield();
         mqtt.subscribe(MODBUS_TCP_READ_TOPIC);   yield();
         mqtt.subscribe(PHYSTATUS_TOPIC);         yield();
         mqtt.subscribe(USERCHOICE_TOPIC);        yield();
+        mqtt.subscribe(PROTOCOL_TOPIC);          yield();
         mqtt.subscribe(GPS_TOPIC);              yield();
         mqtt.subscribe(TIMESTAMP_TOPIC_RES);    yield();
         mqtt.subscribe(FOTA_TOPIC);             yield();

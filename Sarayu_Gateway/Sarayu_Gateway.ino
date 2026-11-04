@@ -17,6 +17,7 @@
  * AP portal    : hold the button on GPIO47 for 3 s (at boot or while running)
  *                SSID "Sarayu-Gateway" / password "sarayu123" -> http://192.168.4.1
  */
+ 
 #include <WiFi.h>
 #include <WebServer.h>
 #include <HTTPClient.h>
@@ -58,8 +59,16 @@ GpsLocator    gpsLocator;
 // All other modes use the existing MQTTManager (PubSubClient path).
 // This keeps the rest of the firmware unchanged — just call these wrappers.
 
+// True when the CURRENTLY ACTIVE link is LTE — regardless of whether the mode
+// is pure "lte" or a combo (wifi_lte / ethernet_lte / all) that has failed over
+// to LTE. The LTE data path uses raw Quectel AT commands (QMTOPEN/QMTCONN/
+// QMTPUBEX), so MQTT must route through LteMqttManager whenever LTE is the
+// live link; PubSubClient has no usable socket over LTE.
 static inline bool _useLteMqtt() {
-    return currentConfig.mode == "lte";
+    // Follow the ACTIVE link chosen by NetManager (priority order), not "is LTE
+    // up and nothing else": ETH/WiFi can now be up purely for Modbus TCP while
+    // LTE is still the link that carries the cloud MQTT session.
+    return strcmp(netMgr.activeName(), "LTE") == 0;
 }
 
 // Attempt reconnect for whichever manager is active.
@@ -396,7 +405,7 @@ void mqttCallback(char* topic, uint8_t* payload, unsigned int length) {
     //    Handled FIRST and WITHOUT copying the payload into a String.
     if (topicStr.startsWith(DEVICE_CONFIGURATION_PREFIX)) {
         int g = _parseGroupIndex(topicStr, DEVICE_CONFIGURATION_PREFIX);
-        if (g >= 0) {
+        if (g >= 0 && rtuProtocolOn()) {
             modbusHandler.writeGroupConfig(g, (const char*)payload, length);
             mqttPublish(deviceConfigAckTopic(g).c_str(), "1");
         }
@@ -419,7 +428,7 @@ void mqttCallback(char* topic, uint8_t* payload, unsigned int length) {
     // 2b. Modbus TCP config chunk — any group (<ID>/SetconfigTCP/G<N>).
     if (topicStr.startsWith(TCP_DEVICE_CONFIGURATION_PREFIX)) {
         int g = _parseGroupIndex(topicStr, TCP_DEVICE_CONFIGURATION_PREFIX);
-        if (g >= 0) {
+        if (g >= 0 && tcpProtocolOn()) {
             modbusTcpHandler.writeGroupConfig(g, (const char*)payload, length);
             mqttPublish(tcpDeviceConfigAckTopic(g).c_str(), "1");
         }
@@ -431,30 +440,8 @@ void mqttCallback(char* topic, uint8_t* payload, unsigned int length) {
     message.reserve(length);
     for (unsigned int i = 0; i < length; i++) message += (char)payload[i];
 
-    // 1. WiFi credentials: payload "SSID,password"
-    if (topicStr == WIFI) {
-        int idx = message.indexOf(',');
-        if (idx != -1) {
-            String newSSID = message.substring(0, idx);
-            String newPass = message.substring(idx + 1);
-            saveWifiCredentials(newSSID, newPass);
-
-            String response = newSSID + "," + newPass;
-            mqttPublish(WIFI_RESPONSE, response.c_str());
-
-            netMgr.reconnectWifi();
-        } else {
-            // No comma -> read request: reply with the stored credentials.
-            if (currentConfig.wifi_ssid.length() > 0) {
-                String response = currentConfig.wifi_ssid + "," + currentConfig.wifi_password;
-                mqttPublish(WIFI_RESPONSE, response.c_str());
-            } else {
-                mqttPublish(WIFI_RESPONSE, "No credentials stored");
-            }
-        }
-
     // 3. Publish interval (seconds)
-    } else if (topicStr == PUBLISH_DELAY) {
+    if (topicStr == PUBLISH_DELAY) {
         publishInterval = (unsigned long)message.toInt() * 1000UL;
         savePublishInterval(publishInterval);
 
@@ -503,33 +490,50 @@ void mqttCallback(char* topic, uint8_t* payload, unsigned int length) {
         String ver = loadVersion();
         mqttPublish(VERSION_RESPONSE, ver.c_str());
 
-    // 9. Reset config
-    } else if (topicStr == RESET_CONFIG) {
-        modbusHandler.resetConfig();
-        modbusTcpHandler.resetConfig();
+    // 9a. Reset Modbus RTU data only (payload "1")
+    } else if (topicStr == RESET_CONFIG_RTU) {
+        if (message == "1") {
+            modbusHandler.resetConfig();          // all RTU groups: RAM + flash
+        }
+
+    // 9b. Reset Modbus TCP data only (payload "1")
+    } else if (topicStr == RESET_CONFIG_TCP) {
+        if (message == "1") {
+            modbusTcpHandler.resetConfig();       // all TCP groups: RAM + flash, closes socket
+            eraseTcpModeSettings();               // stored TCP port/interface -> defaults
+        }
 
     // 8b. Modbus TCP connection config — payload "port,iface"  (iface: 0=ETH 1=WiFi)
     } else if (topicStr == MODBUS_TCP_TOPIC) {
+        // Accepted payloads: "512,0" "512,1" "512,ETH" "512,WIFI" (case-insensitive).
+        // The ack "1" is sent ONLY when the payload was valid and stored.
         int comma = message.indexOf(',');
         if (comma > 0) {
-            uint16_t port  = (uint16_t)message.substring(0, comma).toInt();
-            uint8_t  iface = (uint8_t)message.substring(comma + 1).toInt();
-            if (port > 0 && iface <= 1) {
-                localSettings.tcp_port  = port;
-                localSettings.tcp_iface = iface;
+            String portStr  = message.substring(0, comma);
+            String ifaceStr = message.substring(comma + 1);
+            portStr.trim();
+            ifaceStr.trim();
+            ifaceStr.toUpperCase();
+
+            long port  = portStr.toInt();
+            int  iface = -1;
+            if (ifaceStr == "0" || ifaceStr == "ETH" || ifaceStr == "ETHERNET")      iface = 0;
+            else if (ifaceStr == "1" || ifaceStr == "WIFI" || ifaceStr == "WI-FI")   iface = 1;
+
+            if (port >= 1 && port <= 65535 && iface >= 0) {
+                localSettings.tcp_port  = (uint16_t)port;
+                localSettings.tcp_iface = (uint8_t)iface;
                 saveLocalSettings(localSettings);
+                mqttPublish(MODBUS_TCP_ACK, "1");
             }
         }
-        mqttPublish(MODBUS_TCP_ACK, "1");
 
     // 8c. Modbus TCP mode read — reply with current stored config
     } else if (topicStr == MODBUS_TCP_READ_TOPIC) {
-        if (localSettings.tcp_port == 0 || localSettings.tcp_iface > 1) {
-            mqttPublish(MODBUS_TCP_READ_RESPONSE, "not configured");
-        } else {
-            String resp = String(localSettings.tcp_port) + "," + String(localSettings.tcp_iface);
-            mqttPublish(MODBUS_TCP_READ_RESPONSE, resp.c_str());
-        }
+        // Reply "<port>,<0|1>" (0 = Ethernet, 1 = WiFi) — the active values,
+        // i.e. the stored ones or the defaults 502,0.
+        String resp = String(localSettings.tcp_port) + "," + String(localSettings.tcp_iface);
+        mqttPublish(MODBUS_TCP_READ_RESPONSE, resp.c_str());
 
     // 9a. GPS location request (IP-based lookup, replied on GPS_TOPIC_RES)
     } else if (topicStr == GPS_TOPIC) {
@@ -556,10 +560,26 @@ void mqttCallback(char* topic, uint8_t* payload, unsigned int length) {
 
     // 11. Physical-layer status — reply with currently active interface
     } else if (topicStr == PHYSTATUS_TOPIC) {
+        // Reply formats:
+        //   WiFi -> WiFi,<ip>,<ssid>,<password>
+        //   ETH  -> ETH,<Static|Dynamic>,<ip>
+        //   LTE  -> LTE,<apn>
+        //   none -> none
         const char* phy = netMgr.activeName();   // "WiFi" | "Ethernet" | "LTE" | "none"
-        // Normalise "Ethernet" -> "ETH" to match the requested format
-        if (strcmp(phy, "Ethernet") == 0) phy = "ETH";
-        mqttPublish(PHYSTATUS_RESPONSE, phy);
+        String reply;
+        if (strcmp(phy, "WiFi") == 0) {
+            reply = "WiFi," + WiFi.localIP().toString() + "," +
+                    currentConfig.wifi_ssid + "," + currentConfig.wifi_password;
+        } else if (strcmp(phy, "Ethernet") == 0) {
+            reply = String("ETH,") +
+                    (currentConfig.eth_ip_mode == "static" ? "Static" : "Dynamic") +
+                    "," + ETH.localIP().toString();
+        } else if (strcmp(phy, "LTE") == 0) {
+            reply = "LTE," + currentConfig.lte_apn;
+        } else {
+            reply = "none";
+        }
+        mqttPublish(PHYSTATUS_RESPONSE, reply.c_str());
 
     // 12. User-choice query — reply with mode + priority from AP config
     } else if (topicStr == USERCHOICE_TOPIC) {
@@ -584,6 +604,25 @@ void mqttCallback(char* topic, uint8_t* payload, unsigned int length) {
             reply += "," + pri;
         }
         mqttPublish(USERCHOICE_RESPONSE, reply.c_str());
+
+    // 13. Protocol selection: 0 = RTU+TCP, 1 = RTU only, 2 = TCP only
+    } else if (topicStr == PROTOCOL_TOPIC) {
+        String m = message;
+        m.trim();
+        if (m == "0" || m == "1" || m == "2") {
+            uint8_t proto = (uint8_t)m.toInt();
+            if (proto == 1) {
+                // RTU only -> erase every Modbus TCP detail from RAM + flash
+                modbusTcpHandler.resetConfig();   // groups (RAM + NVS), closes socket
+                eraseTcpModeSettings();           // port / interface back to defaults
+            } else if (proto == 2) {
+                // TCP only -> erase every Modbus RTU detail from RAM + flash
+                modbusHandler.resetConfig();
+            }
+            localSettings.protocol = proto;
+            saveLocalSettings(localSettings);
+            mqttPublish(PROTOCOL_RESPONSE, "1");
+        }
     }
 }
 
@@ -764,7 +803,8 @@ void loop() {
     bool lteOK  = netMgr.lteUp();
     bool linkOK = wifiOK || ethOK || lteOK;
     bool mqttOK = mqttConnected();
-    bool rtuOn  = localSettings.rtu_enabled;
+    bool rtuOn  = localSettings.rtu_enabled && rtuProtocolOn();
+    bool tcpOn  = tcpProtocolOn();
 
     // Modbus RTU: runs regardless of network/MQTT state
     if (rtuOn && modbusHandler.hasConfig()) {
@@ -777,42 +817,33 @@ void loop() {
     // SetconfigTCP/Gx config arrives, no ModbusTCPMode needed.  ModbusTCPMode
     // overrides port + interface and is persisted to flash.
     //
-    // Interface selection:
-    //   - Main mode ETH  → use ETH directly
-    //   - Main mode WiFi → use WiFi directly
-    //   - Main mode LTE  → use the configured secondary interface
-    //                      (tcp_iface: 0=ETH default, 1=WiFi); bring it up.
+    // Interface selection: ALWAYS the one chosen by tcp_iface (0=ETH default,
+    // 1=WiFi), whatever the main data link is (WiFi / ETH / LTE, any mode
+    // incl. "all"). The chosen interface is held up independently of the main
+    // sequential WiFi -> ETH -> LTE rotation, which would otherwise shut it
+    // down whenever another interface is being tried or is the active link.
+    // Physical-link status (ethLinkUp/wifiLinkUp) is used because ethUp()/
+    // wifiUp() are gated by the main-mode flags.
     bool tcpIfaceUp = false;
-    if (modbusTcpHandler.hasConfig()) {
-        bool mainIsLte  = lteOK && !ethOK && !wifiOK;
-        bool mainIsEth  = ethOK;
-        bool mainIsWifi = wifiOK && !ethOK;
-
-        if (mainIsEth || mainIsWifi) {
-            // Main link already matches a LAN interface — use it directly
-            tcpIfaceUp = true;
-        } else if (mainIsLte) {
-            // Main link is LTE — bring up the configured secondary interface
-            if (localSettings.tcp_iface == 1) {
-                tcpIfaceUp = wifiOK;
-                if (!tcpIfaceUp) {
-                    static unsigned long _lastWifiRetry = 0;
-                    if (millis() - _lastWifiRetry > 30000) {
-                        _lastWifiRetry = millis();
-                        netMgr.ensureWifi();
-                    }
-                }
-            } else {
-                tcpIfaceUp = ethOK;
-                if (!tcpIfaceUp) {
-                    static unsigned long _lastEthRetry = 0;
-                    if (millis() - _lastEthRetry > 30000) {
-                        _lastEthRetry = millis();
-                        netMgr.ensureEth();
-                    }
-                }
+    if (tcpOn && modbusTcpHandler.hasConfig()) {
+        const bool useWifi = (localSettings.tcp_iface == 1);
+        netMgr.holdSecondary(!useWifi, useWifi);
+        tcpIfaceUp = useWifi ? netMgr.wifiLinkUp() : netMgr.ethLinkUp();
+        if (!tcpIfaceUp) {
+            static unsigned long _lastTcpIfaceTry = 0;
+            if (millis() - _lastTcpIfaceTry > 10000) {
+                _lastTcpIfaceTry = millis();
+                if (useWifi) netMgr.ensureWifi();
+                else         netMgr.ensureEth();
             }
         }
+    } else {
+        netMgr.holdSecondary(false, false);   // nothing needs it any more
+    }
+    // No interface to poll over (cable pulled, WiFi off, TCP disabled): the
+    // last readings are stale, so stop them being published.
+    if (!tcpIfaceUp && modbusTcpHandler.hasConfig()) {
+        modbusTcpHandler.invalidateAll();
     }
     if (tcpIfaceUp) {
         modbusTcpHandler.updateData();
@@ -840,7 +871,7 @@ void loop() {
                     modbusHandler.publishData(mqttManager.mqtt, publishInterval);
                 }
             }
-            if (modbusTcpHandler.hasConfig()) {
+            if (tcpOn && modbusTcpHandler.hasConfig()) {
                 if (_useLteMqtt()) {
                     modbusTcpHandler.publishData(mqttPublish, publishInterval);
                 } else {

@@ -33,8 +33,13 @@ String LteMqttManager::_at2(const String& cmd,
     HardwareSerial* s = _serial();
     if (!s) return "";
 
-    // Drain stale bytes
-    while (s->available()) s->read();
+    // Pick up bytes that arrived before this command. Do NOT discard them:
+    // they may be incoming MQTT messages (+QMTRECV) that still need handling.
+    {
+        String stale;
+        while (s->available()) stale += (char)s->read();
+        if (stale.length()) _stashUrcs(stale);   // keeps any cut-off tail in _lineBuf
+    }
 
     Serial.printf("[LTE-MQTT] >> %s\n", cmd.c_str());
     s->print(cmd);
@@ -74,11 +79,100 @@ String LteMqttManager::_at2(const String& cmd,
         }
         delay(5);
     }
+    // Keep any incoming MQTT messages that arrived during this exchange.
+    _stashUrcs(resp);
+
     // Trim for clean logging (keep it readable)
     String logResp = resp;
     logResp.trim();
     Serial.printf("[LTE-MQTT] << %s\n", logResp.c_str());
     return resp;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  URC queue helpers
+// ─────────────────────────────────────────────────────────────────────────────
+void LteMqttManager::_pushUrc(const String& line) {
+    // Full by count or by byte budget: drop the oldest until the new one fits.
+    while (_urcCount > 0 &&
+           (_urcCount >= URC_QUEUE_SIZE || _urcBytes + line.length() > URC_QUEUE_MAX_BYTES)) {
+        Serial.printf("[LTE-MQTT] URC queue full - dropped oldest message (%u queued, %u bytes)\n",
+                      (unsigned)_urcCount, (unsigned)_urcBytes);
+        _urcBytes -= _urcQueue[_urcHead].length();
+        _urcQueue[_urcHead] = "";
+        _urcHead = (_urcHead + 1) % URC_QUEUE_SIZE;
+        _urcCount--;
+    }
+    _urcQueue[(_urcHead + _urcCount) % URC_QUEUE_SIZE] = line;
+    _urcBytes += line.length();
+    _urcCount++;
+}
+
+// Scan raw modem text: queue every complete +QMTRECV line, act on disconnect
+// URCs, and if the text ends in the middle of a +QMTRECV line keep that
+// fragment so loop() can finish it from the next UART bytes.
+void LteMqttManager::_stashUrcs(const String& chunk) {
+    // The UART is ONE continuous stream, but it is read in separate pieces
+    // (before a command, during its response, in loop()). A +QMTRECV line can
+    // be cut between two pieces. Always glue the carried-over fragment from the
+    // previous piece onto the front of this one, otherwise that message is lost
+    // (this is what made one group, e.g. G3, vanish every time in a bulk read).
+    String text = _lineBuf;
+    text += chunk;
+    _lineBuf = "";
+
+    static const char* P = "+QMTRECV:";
+    const size_t PL = strlen(P);
+
+    int pos = 0;
+    const int len = (int)text.length();
+    while (pos < len) {
+        int nl = text.indexOf('\n', pos);
+        if (nl < 0) {
+            while (pos < len && text[pos] == '\r') pos++;
+            String frag = text.substring(pos);
+            // Keep it if it is (the start of) an incoming-message line, even if
+            // it was cut inside the "+QMTRECV:" prefix itself.
+            if (frag.startsWith(P) ||
+                (frag.length() > 0 && frag.length() < PL && String(P).startsWith(frag))) {
+                _lineBuf = frag;
+            }
+            break;
+        }
+        String line = text.substring(pos, nl);
+        pos = nl + 1;
+        line.trim();
+        if (line.startsWith("+QMTRECV:")) {
+            _pushUrc(line);
+        } else if (line.startsWith("+QMTSTAT:") || line.startsWith("+QMTDISC:")) {
+            Serial.printf("[LTE-MQTT] URC disconnect: %s\n", line.c_str());
+            _connected   = false;
+            _networkOpen = false;
+        }
+    }
+}
+
+void LteMqttManager::_handleLine(String line) {
+    line.trim();
+    if (line.length() == 0) return;
+    if (line.startsWith("+QMTRECV:")) {
+        _pushUrc(line);
+    } else if (line.startsWith("+QMTSTAT:") || line.startsWith("+QMTDISC:")) {
+        Serial.printf("[LTE-MQTT] URC disconnect: %s\n", line.c_str());
+        _connected   = false;
+        _networkOpen = false;
+    }
+}
+
+void LteMqttManager::_drainUrcQueue() {
+    while (_urcCount > 0) {
+        String line = _urcQueue[_urcHead];      // pop first: the callback may
+        _urcBytes -= line.length();             // publish, which can push more
+        _urcQueue[_urcHead] = "";
+        _urcHead = (_urcHead + 1) % URC_QUEUE_SIZE;
+        _urcCount--;
+        _dispatchIncoming(line);
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -156,30 +250,20 @@ void LteMqttManager::loop() {
     HardwareSerial* s = _serial();
     if (!s) return;
 
-    // Accumulate characters into a line buffer
-    static String lineBuf;
+    // Read everything waiting, queueing complete URC lines. Dispatching happens
+    // AFTER the read loop so a callback that publishes (which talks to the
+    // modem) never runs in the middle of reading.
     while (s->available()) {
         char c = (char)s->read();
         if (c == '\n') {
-            lineBuf.trim();
-            if (lineBuf.length() > 0) {
-                // Incoming message from broker
-                if (lineBuf.startsWith("+QMTRECV:")) {
-                    _dispatchIncoming(lineBuf);
-                }
-                // Connection closed by broker / network
-                else if (lineBuf.startsWith("+QMTSTAT:") ||
-                         lineBuf.startsWith("+QMTDISC:")) {
-                    Serial.printf("[LTE-MQTT] URC disconnect: %s\n", lineBuf.c_str());
-                    _connected   = false;
-                    _networkOpen = false;
-                }
-            }
-            lineBuf = "";
+            _handleLine(_lineBuf);
+            _lineBuf = "";
         } else if (c != '\r') {
-            lineBuf += c;
+            if (_lineBuf.length() < 6000) _lineBuf += c;
+            else                          _lineBuf = "";   // runaway noise guard
         }
     }
+    _drainUrcQueue();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -360,8 +444,6 @@ void LteMqttManager::_subscribeAll() {
     Serial.printf("[LTE-MQTT] Subscribing %d group topics + system topics\n",
                   MODBUS_GROUP_COUNT * 3);
 
-    _subscribe(WIFI);
-
     // RTU group topics
     for (int g = 0; g < MODBUS_GROUP_COUNT; g++) {
         _subscribe(deviceConfigTopic(g).c_str());       yield();
@@ -390,11 +472,13 @@ void LteMqttManager::_subscribeAll() {
     _subscribe(LOCATION_DETAILS);      yield();
     _subscribe(TEST_TOPIC);            yield();
     _subscribe(VERSION_TOPIC);         yield();
-    _subscribe(RESET_CONFIG);          yield();
+    _subscribe(RESET_CONFIG_RTU);      yield();
+    _subscribe(RESET_CONFIG_TCP);      yield();
     _subscribe(MODBUS_TCP_TOPIC);       yield();
     _subscribe(MODBUS_TCP_READ_TOPIC);  yield();
     _subscribe(PHYSTATUS_TOPIC);        yield();
     _subscribe(USERCHOICE_TOPIC);       yield();
+    _subscribe(PROTOCOL_TOPIC);         yield();
     _subscribe(GPS_TOPIC);             yield();
     _subscribe(TIMESTAMP_TOPIC_RES);   yield();
     _subscribe(FOTA_TOPIC);            yield();
@@ -432,6 +516,7 @@ bool LteMqttManager::_publishRaw(const char*    topic,
         if (result.indexOf("+QMTPUBEX:") >= 0) break;
         delay(5);
     }
+    _stashUrcs(result);   // keep incoming messages that arrived while publishing
 
     bool ok = (result.indexOf("+QMTPUBEX: " + String(QMT_CTX) + ",0,0") >= 0);
     if (!ok) {
@@ -494,6 +579,15 @@ void LteMqttManager::_dispatchIncoming(const String& line) {
 
     String topic   = line.substring(c2 + 1, c3);
     String payload = line.substring(c3 + 1);
+
+    // The modem wraps the payload in quotes: +QMTRECV: 0,0,"topic","payload".
+    // Strip them, otherwise a config like T1,...;T2,...; reaches the parser as
+    // "T1,...;T2,...;" (extra leading/trailing quote), which corrupts the first
+    // tag name and makes validation fail with a "trailing fragment".
+    if (payload.length() >= 2 && payload[0] == '"' &&
+        payload[payload.length() - 1] == '"') {
+        payload = payload.substring(1, payload.length() - 1);
+    }
 
     // Strip enclosing quotes from topic if present
     topic.trim();

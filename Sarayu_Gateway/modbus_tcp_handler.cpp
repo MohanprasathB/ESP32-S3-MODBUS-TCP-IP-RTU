@@ -252,6 +252,17 @@ bool ModbusTcpHandler::_connectToServer(const String& ip, uint16_t port) {
 //  abortPublish / publishData
 // ─────────────────────────────────────────────────────────────────────────────
 
+void ModbusTcpHandler::invalidateAll() {
+    for (int g = 0; g < MODBUS_GROUP_COUNT; g++) {
+        if (tagStatuses[g] && _groupTagCount[g] > 0) {
+            memset(tagStatuses[g], 0, _groupTagCount[g] * sizeof(bool));
+        }
+    }
+    if (_tcpClient.connected()) _tcpClient.stop();   // drop the dead socket too
+    _connectedIp   = "";
+    _connectedPort = 0;
+}
+
 void ModbusTcpHandler::abortPublish() {
     _publishing     = false;
     _pubPayload    = "";

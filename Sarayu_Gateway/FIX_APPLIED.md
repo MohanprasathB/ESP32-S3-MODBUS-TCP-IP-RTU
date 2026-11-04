@@ -1,9 +1,9 @@
 # Fix Applied: LittleFS.open() Failure
 
 ## Problem
-```
+
 [Config] G1: LittleFS.open(/G1.txt, "w") FAILED
-```
+
 
 Even though heap was healthy (272KB free), file operations were failing.
 

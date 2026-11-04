@@ -238,10 +238,6 @@ const int BTN_AP     = 47;  // hold > 3 s to enter AP mode (active LOW)
 // Change this one value to re-target all topics for a different unit —
  #define DEVICE_ID "AC4A88"
 
-// WiFi credential update: payload = "SSID,password"
-// Response: current SSID + password published to DEVICE_ID/Wifi/res
-#define WIFI                            DEVICE_ID "/Wifi"
-#define WIFI_RESPONSE                   DEVICE_ID "/Wifi/res"
 
 // Modbus config chunks — one topic per group (G1…GN, N=MODBUS_GROUP_COUNT)
 // Format per tag (8 unquoted comma-separated fields, tags separated by ';'):
@@ -267,7 +263,7 @@ const int BTN_AP     = 47;  // hold > 3 s to enter AP mode (active LOW)
 // Was individually #define'd per group (DEVICE_CONFIGURATION_G1..G5). Now
 // built from a shared prefix + group number so MODBUS_GROUP_COUNT alone
 // controls how many of these exist.
-#define DEVICE_CONFIGURATION_PREFIX     DEVICE_ID "/Setconfig/G"
+#define DEVICE_CONFIGURATION_PREFIX     DEVICE_ID "/SetconfigRTU/G"
 
 // Returns the Setconfig topic for group `groupIndex` (0-based, 0="...G1").
 inline String deviceConfigTopic(int groupIndex) {
@@ -344,7 +340,7 @@ inline String deviceConfigDelAckTopic(int groupIndex) {
 // Was individually #define'd per group (CHECK_DEVICE_CONFIGURATION_G1..G5 /
 // RESPONSE_DEVICE_CONFIGURATION_G1..G5). Now built from a shared prefix +
 // group number, same as DEVICE_CONFIGURATION_PREFIX above.
-#define CHECK_DEVICE_CONFIGURATION_PREFIX DEVICE_ID "/Readconfig/RTU/G"
+#define CHECK_DEVICE_CONFIGURATION_PREFIX DEVICE_ID "/ReadconfigRTU/G"
 
 // Returns the Readconfig REQUEST topic for group `groupIndex` (0-based).
 inline String checkDeviceConfigTopic(int groupIndex) {
@@ -466,10 +462,14 @@ struct DeviceConfigTCP {
 // every boot.
 #define VERSION_TOPIC                   DEVICE_ID "/Version"
 #define VERSION_RESPONSE                DEVICE_ID "/Version/res"
-#define RESET_CONFIG                    DEVICE_ID "/Resetconfig/RTU"        // Any data → clear FS + stop Modbus
+// Two independent reset operations. Payload "1" triggers each one:
+//   Resetconfig/RTU : erase ALL Modbus RTU group configs (RAM + flash)
+//   Resetconfig/TCP : erase ALL Modbus TCP group configs + TCP port/interface (RAM + flash)
+#define RESET_CONFIG_RTU                DEVICE_ID "/Resetconfig/RTU"
+#define RESET_CONFIG_TCP                DEVICE_ID "/Resetconfig/TCP"
 
 // Physical-layer status query — send "1" to get the currently active interface.
-// Response: "WiFi" | "ETH" | "LTE" | "none"
+// Response: "WiFi,<ip>,<ssid>,<password>" | "ETH,<Static|Dynamic>,<ip>" | "LTE,<apn>" | "none"
 #define PHYSTATUS_TOPIC                 "AC4A88/Phystatus"
 #define PHYSTATUS_RESPONSE              "AC4A88/Phystatus/res"
 
@@ -478,6 +478,14 @@ struct DeviceConfigTCP {
 // When no priority applies (single-interface mode) the priority field is omitted.
 #define USERCHOICE_TOPIC                "AC4A88/Userchoice"
 #define USERCHOICE_RESPONSE             "AC4A88/Userchoice/res"
+
+// Modbus protocol selection — payload "0" | "1" | "2":
+//   0 = Modbus RTU + Modbus TCP both enabled
+//   1 = RTU only; all Modbus TCP flash data is erased
+//   2 = TCP only; all Modbus RTU flash data is erased
+// The gateway replies "1" on PROTOCOL_RESPONSE once the change is applied.
+#define PROTOCOL_TOPIC                  "AC4A88/protocol"
+#define PROTOCOL_RESPONSE               "AC4A88/protocol/res"
 
 // Modbus TCP connection config — set via MQTT at runtime.
 // New payload format:
@@ -494,7 +502,7 @@ struct DeviceConfigTCP {
 #define MODBUS_TCP_TOPIC                "AC4A88/ModbusTCPMode"          // Set Modbus TCP port + interface
 #define MODBUS_TCP_ACK                  "AC4A88/ModbusTCPMode/Ack"      // Ack after storing
 #define MODBUS_TCP_READ_TOPIC           "AC4A88/ModbusTCPModeRead"       // Request current TCP mode
-#define MODBUS_TCP_READ_RESPONSE        "AC4A88/ModbusTCPModeRead/res"   // Response: "port,wifi|ethernet"
+#define MODBUS_TCP_READ_RESPONSE        "AC4A88/ModbusTCPModeRead/res"   // Response: "port,0" (ETH) | "port,1" (WiFi)
 
 // ─── DeviceConfig ─────────────────────────────────────────────────────────────
 // Received on 8A35D0/Setconfig/G1..G5 as 8 unquoted comma-separated fields

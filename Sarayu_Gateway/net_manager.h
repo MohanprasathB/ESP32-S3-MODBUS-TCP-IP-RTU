@@ -55,9 +55,19 @@ public:
     void ensureWifi();
     void ensureEth();
 
+    // Tell the connection engine which LAN interface Modbus TCP needs kept up
+    // (independent of which interface carries the cloud MQTT link). While held,
+    // the sequential WiFi -> Ethernet -> LTE rotation will not shut it down.
+    void holdSecondary(bool eth, bool wifi) { _holdEth = eth; _holdWifi = wifi; }
+
     bool wifiUp() const;
     bool ethUp()  const;
     bool lteUp()  const;
+
+    // Physical-link status that ignores the _useXxx mode flags — used for the
+    // secondary Modbus-TCP interface when the main data mode is LTE.
+    bool ethLinkUp()  const;
+    bool wifiLinkUp() const;
     bool isConnected() const { return wifiUp() || ethUp() || lteUp(); }
     const char* activeName() const { return _active; }
     IPAddress activeIP() const;
@@ -75,6 +85,9 @@ private:
     bool _useEth  = false;
     bool _useLte  = false;
     bool _ethStarted = false;
+    bool _holdEth  = false;          // keep ETH up for Modbus TCP (see holdSecondary)
+    bool _holdWifi = false;          // keep WiFi up for Modbus TCP
+    unsigned long _ethStartMs = 0;   // when ETH.begin() last ran
     unsigned long _lastWifiTry = 0;
     unsigned long _lastEthTry = 0;
     unsigned long _lastLteTry = 0;
@@ -122,6 +135,8 @@ private:
     void _stopWifi();
     void _stopEth();
     void _stopLte();
+    void _releaseEth()  { if (!_holdEth)  _stopEth(); }    // honours holdSecondary()
+    void _releaseWifi() { if (!_holdWifi) _stopWifi(); }
     void _selectDefault();
     void _buildInterfaceOrder();
     void _tryNextInterface();
