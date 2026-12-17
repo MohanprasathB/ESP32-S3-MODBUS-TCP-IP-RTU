@@ -36,8 +36,13 @@ bool NetManager::wifiLinkUp() const {
            WiFi.localIP() != IPAddress(0, 0, 0, 0);
 }
 
+#if LTE_AVAILABLE
+static String lteAtQuery(HardwareSerial& s, const char* cmd, uint32_t timeoutMs);
+#endif
+
 bool NetManager::modemReady() const {
 #if LTE_AVAILABLE
+    if (_modemRebootAt && millis() - _modemRebootAt < 15000UL) return false;   // still booting
     return _lteSerial && _lteState != LTE_ST_PROBE && _lteState != LTE_ST_BOOT_WAIT;
 #else
     return false;
@@ -47,6 +52,28 @@ bool NetManager::modemReady() const {
 void NetManager::dropLte() {
 #if LTE_AVAILABLE
     _lteGprsConnected = false;
+#endif
+}
+
+void NetManager::restartModem() {
+#if LTE_AVAILABLE
+    if (!_lteSerial) return;
+    Serial.println(F("[NET] Rebooting modem (AT+CFUN=1,1)"));
+    lteAtQuery(*_lteSerial, "AT+CFUN=1,1", 15000);
+    _modemRebootAt    = millis();
+    _lteGprsConnected = false;
+    _lteModemInited   = false;          // run SIM + init steps again
+    _lteState         = LTE_ST_IDLE;
+    // No other link up: bring LTE up again from here. Otherwise the normal
+    // rotation will do it the next time LTE is needed.
+    if (_useLte && !wifiUp() && !ethUp()) {
+        _tryingInterface  = "LTE";
+        _connectStartTime = millis();
+        _lteInitTries = _lteDataTries = _lteHealthFails = 0;
+        _lteRecoveries = 0;
+        _lteWaitMs = 12000;
+        _lteSetState(LTE_ST_BOOT_WAIT);
+    }
 #endif
 }
 

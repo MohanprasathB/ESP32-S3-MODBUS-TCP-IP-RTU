@@ -72,6 +72,7 @@ public:
 
     bool modemReady() const;   // modem UART is up and answering
     void dropLte();            // mark LTE lost at once (SIM removed)
+    void restartModem();       // full modem reboot so it re-reads the SIM
 
     // Physical-link status that ignores the _useXxx mode flags — used for the
     // secondary Modbus-TCP interface when the main data mode is LTE.
@@ -113,6 +114,7 @@ private:
     TinyGsmClient*   _lteClient = nullptr;
     bool             _lteGprsConnected = false;
     bool             _lteModemInited   = false;
+    unsigned long    _modemRebootAt    = 0;
 
     // Non-blocking bring-up state machine (stepped from update())
     enum LteState : uint8_t { LTE_ST_IDLE, LTE_ST_PROBE, LTE_ST_BOOT_WAIT, LTE_ST_INIT,

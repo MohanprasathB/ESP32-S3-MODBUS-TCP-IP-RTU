@@ -12,7 +12,7 @@ static uint32_t      removals = 0;
 static String        iccid;             // last known SIM
 static bool          simOut   = false;
 static uint8_t       misses   = 0;
-static unsigned long lastPoll = 0, lastRefresh = 0;
+static unsigned long lastPoll = 0, badSince = 0;
 static unsigned long evAt[4]  = {0, 0, 0, 0};   // millis() of each event this boot
 
 static void raise(uint8_t ev, int slot) {
@@ -67,6 +67,27 @@ static String readIccid() {
     return v;
 }
 
+// 1 = registered on the network, 0 = not, -1 = no answer
+static int readRegistered() {
+    String r = lteMqttMgr.atQuery("AT+CEREG?", 1000);
+    int p = r.indexOf("+CEREG:");
+    int c = p < 0 ? -1 : r.indexOf(',', p);
+    if (c < 0) return -1;
+    int s = r.substring(c + 1).toInt();
+    return (s == 1 || s == 5) ? 1 : 0;
+}
+
+// The modem may not notice a re-inserted card by itself. If the card or the
+// network has been missing for a while, reboot the modem (and keep retrying).
+static void recover(bool bad, unsigned long afterMs) {
+    if (!bad) { badSince = 0; return; }
+    if (!badSince) badSince = millis();
+    if (millis() - badSince < afterMs) return;
+    badSince = 0;
+    lteMqttMgr.forceDisconnect();
+    netMgr.restartModem();
+}
+
 void simGuardUpdate() {
     checkTamper();
 
@@ -86,24 +107,22 @@ void simGuardUpdate() {
     if (st < 0) return;
 
     if (st == 0) {
-        if (misses < 2) misses++;
-        if (misses >= 2 && !simOut && iccid.length()) {
+        if (misses < 3) misses++;
+        if (misses >= 3 && !simOut && iccid.length()) {
             simOut = true;
             prefs.putUInt("count", ++removals);
             raise(EV_REMOVED, 0);
             lteMqttMgr.forceDisconnect();   // LTE is dead: fail over to WiFi/ETH now
             netMgr.dropLte();
         }
-        // Without a detect switch the modem may need a radio restart to see a new card
-        if (simOut && millis() - lastRefresh >= 30000UL) {
-            lastRefresh = millis();
-            lteMqttMgr.atQuery("AT+CFUN=0", 15000);
-            lteMqttMgr.atQuery("AT+CFUN=1", 15000);
-        }
+        recover(misses >= 3, 30000UL);
         return;
     }
 
     misses = 0;
+    // Card readable but no network for 60 s: the modem is stuck, reboot it too
+    int reg = readRegistered();
+    if (reg >= 0) recover(reg == 0, 60000UL);
     String now = readIccid();
     if (!now.length()) return;
     if (simOut) { simOut = false; raise(EV_INSERTED, 1); }

@@ -177,6 +177,13 @@ private:
     // Subscribe a single topic (QoS 0).
     bool _subscribe(const char* topic);
 
+    // Topics are collected and sent several per AT+QMTSUB command.
+    static const int SUB_BATCH = 5;
+    String _subQueue[SUB_BATCH];
+    int    _subCount = 0;
+    void   _flushSubs();
+    bool   _sendSub(const String& pairs);
+
     // ── Incoming-message (URC) queue ────────────────────────────────────────
     // The modem pushes "+QMTRECV:" lines at any time, including while an AT
     // command (e.g. a publish reply) is waiting for its own response. Those

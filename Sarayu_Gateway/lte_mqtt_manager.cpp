@@ -450,20 +450,36 @@ bool LteMqttManager::_connectBroker() {
 }
 
 bool LteMqttManager::_subscribe(const char* topic) {
-    // AT+QMTSUB=<ctx>,<msgId>,<topic>,<QoS>
-    // We use msgId=1 for all (QoS 0 so de-dup doesn't matter)
-    String cmd = "AT+QMTSUB=" + String(QMT_CTX) +
-                 ",1,\"" + topic + "\",0";
-    String resp = _at(cmd, "+QMTSUB:", 10000UL);
-    bool ok = (resp.indexOf("+QMTSUB:") >= 0 &&
-               resp.indexOf("ERROR") < 0);
-    if (!ok) {
-        Serial.printf("[LTE-MQTT] subscribe failed: %s\n", topic);
+    _subQueue[_subCount++] = topic;
+    if (_subCount == SUB_BATCH) _flushSubs();
+    return true;
+}
+
+// AT+QMTSUB=<ctx>,<msgId>,<topic1>,<qos1>[,<topic2>,<qos2>...]
+bool LteMqttManager::_sendSub(const String& pairs) {
+    String ok   = "+QMTSUB: " + String(QMT_CTX) + ",1,0";
+    String resp = _at("AT+QMTSUB=" + String(QMT_CTX) + ",1" + pairs, "+QMTSUB:", 10000UL);
+    return resp.indexOf(ok) >= 0;
+}
+
+void LteMqttManager::_flushSubs() {
+    if (_subCount == 0) return;
+    String pairs;
+    for (int i = 0; i < _subCount; i++) pairs += ",\"" + _subQueue[i] + "\",0";
+
+    if (!_sendSub(pairs)) {
+        // Batch refused: fall back to one topic at a time
+        for (int i = 0; i < _subCount; i++) {
+            if (!_sendSub(",\"" + _subQueue[i] + "\",0"))
+                Serial.printf("[LTE-MQTT] subscribe failed: %s\n", _subQueue[i].c_str());
+        }
     }
-    return ok;
+    _subCount = 0;
 }
 
 void LteMqttManager::_subscribeAll() {
+    unsigned long started = millis();
+    _subCount = 0;
     Serial.printf("[LTE-MQTT] Subscribing %d group topics + system topics\n",
                   MODBUS_GROUP_COUNT * 3);
 
@@ -508,8 +524,9 @@ void LteMqttManager::_subscribeAll() {
     _subscribe(TIMESTAMP_TOPIC_RES);   yield();
     _subscribe(FOTA_TOPIC);            yield();
 
+    _flushSubs();
+    Serial.printf("[LTE-MQTT] All subscriptions done in %lu ms\n", millis() - started);
     _initSmsForwarding();
-    Serial.println(F("[LTE-MQTT] All subscriptions done"));
 }
 
 bool LteMqttManager::_publishRaw(const char*    topic,
