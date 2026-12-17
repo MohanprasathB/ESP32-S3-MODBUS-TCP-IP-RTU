@@ -60,7 +60,19 @@ public:
     // No-op if not connected.
     void publish(const char* topic, const char* message);
 
+    // Query SIM data balance / plan / validity over the EC200U-CN modem.
+    // Non-blocking: starts the query and publishes the result to BALANCE_RESPONSE
+    // from loop() (retains pending result if MQTT reconnects mid-query).
+    void startBalanceQuery(const char* customUssd = nullptr);
+    bool isBalanceBusy() const { return _balState != BAL_IDLE; }
+    void resetPlanCounters();
+
     bool connected() const { return _connected; }
+
+    // Used by SIM guard
+    bool publishRetained(const char* topic, const char* message);
+    String atQuery(const String& cmd, uint32_t timeoutMs) { return _atWaitOk(cmd, timeoutMs); }
+    void forceDisconnect() { _connected = false; _networkOpen = false; }
 
 private:
     // ── state ──────────────────────────────────────────────────────────────
@@ -88,6 +100,66 @@ private:
                 const String& expect1,
                 const String& expect2,
                 uint32_t timeoutMs);
+
+    // Send cmd and wait for standalone "OK" or "ERROR" line (handles
+    // multi-line replies such as AT+CMGR / AT+CMGL / AT+COPS?).
+    String _atWaitOk(const String& cmd, uint32_t timeoutMs);
+
+    // Balance / USSD / SMS state machine
+    enum BalanceState : uint8_t {
+        BAL_IDLE = 0,
+        BAL_WAIT_USSD,
+        BAL_WAIT_SMS_SEND,
+        BAL_WAIT_MISSED_CALL,
+        BAL_WAIT_SMS_REPLY,
+        BAL_PUBLISH_RESULT
+    };
+    static const int MAX_BAL_SMS_SLOTS = 24;
+    BalanceState  _balState         = BAL_IDLE;
+    unsigned long _balStateStart    = 0;
+    unsigned long _balLastRxMs      = 0;
+    unsigned long _balFirstSmsAt    = 0;
+    unsigned long _balLastPollAt    = 0;
+    unsigned long _lastDataPollMs   = 0;
+    unsigned long _lastDataSaveMs   = 0;
+    uint64_t      _lastSavedBytes   = 0;
+    bool          _inBalAt          = false;
+    bool          _balUseSmsFallback = false;
+    bool          _balIsJio         = false;
+    bool          _balTriedMissedCall = false;
+    const char*   _balUssdSecondary = nullptr;
+    const char*   _balSmsNum        = "199";
+    const char*   _balSmsCmd        = "BAL";
+    String        _balRxBuf;
+    String        _balResult;
+    String        _balUssdErr;
+    int           _balPreUnread[MAX_BAL_SMS_SLOTS] = {};
+    int           _balPreCount      = 0;
+    int           _balSmsIdx[MAX_BAL_SMS_SLOTS]    = {};
+    int           _balSmsCount      = 0;
+
+    String _detectOperator();
+    bool   _readModemDataCounter(uint64_t& sentBytes, uint64_t& recvBytes);
+    bool   _sampleDataCounter(bool forceSave, uint64_t* sentOut = nullptr, uint64_t* recvOut = nullptr);
+    String _buildLocalBalanceText(const String& oper, bool modemOk, uint64_t modemSent, uint64_t modemRecv);
+    bool   _prepSmsReceive(String& outErr);
+    bool   _startUssdAsync(const char* code, String& outErr);
+    bool   _startSmsAsync(const char* number, const char* body, String& outErr);
+    bool   _startMissedCallAsync(const char* number, String& outErr);
+    void   _finishBalance(const String& result);
+    void   _stepBalance();
+    void   _captureBalanceLine(const String& line, bool fromLoop);
+
+    // Incoming SMS / OTP forwarding -> SIM_OTP_TOPIC (AC4A88/SIM/OTP)
+    static const int MAX_OTP_SMS_SLOTS = 8;
+    int           _otpSmsIdx[MAX_OTP_SMS_SLOTS]    = {};
+    char          _otpSmsMem[MAX_OTP_SMS_SLOTS][4] = {};
+    int           _otpSmsCount   = 0;
+    unsigned long _lastOtpPollMs = 0;
+
+    void   _initSmsForwarding();
+    void   _stepOtpForwarding();
+    void   _publishSmsIndex(int idx, const char* mem);
 
     // Configure modem MQTT parameters (version, keepalive, PDP context, SSL).
     bool _configureMqttParams();
@@ -133,7 +205,8 @@ private:
     // Publish helper that sends the two-step QMTPUBEX sequence.
     bool _publishRaw(const char* topic,
                      const uint8_t* data,
-                     size_t length);
+                     size_t length,
+                     bool retain = false);
 
     // Close and reset state so a fresh reconnect can start.
     void _closeAll();

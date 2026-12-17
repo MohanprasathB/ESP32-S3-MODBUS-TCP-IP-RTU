@@ -36,6 +36,20 @@ bool NetManager::wifiLinkUp() const {
            WiFi.localIP() != IPAddress(0, 0, 0, 0);
 }
 
+bool NetManager::modemReady() const {
+#if LTE_AVAILABLE
+    return _lteSerial && _lteState != LTE_ST_PROBE && _lteState != LTE_ST_BOOT_WAIT;
+#else
+    return false;
+#endif
+}
+
+void NetManager::dropLte() {
+#if LTE_AVAILABLE
+    _lteGprsConnected = false;
+#endif
+}
+
 bool NetManager::lteUp() const {
 #if LTE_AVAILABLE
     return _useLte && _lteGprsConnected;
@@ -647,7 +661,7 @@ void NetManager::update() {
     // Detect a dropped cellular data link.
     // Use AT+QIACT? instead of TinyGSM isGprsConnected() — the latter relies
     // on AT+CGACT which doesn't reflect the QIACT-based context correctly.
-    if (_lteGprsConnected && _lteSerial && now - _lteLastCheck >= LTE_HEALTH_CHECK_MS) {
+    if (!_lteBusy && _lteGprsConnected && _lteSerial && now - _lteLastCheck >= LTE_HEALTH_CHECK_MS) {
         _lteLastCheck = now;
         String r = lteAtQuery(*_lteSerial, "AT+QIACT?", 3000);
         bool up = (r.indexOf("+QIACT:") >= 0);

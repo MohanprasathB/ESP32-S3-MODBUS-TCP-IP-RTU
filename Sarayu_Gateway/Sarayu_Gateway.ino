@@ -17,7 +17,7 @@
  * AP portal    : hold the button on GPIO47 for 3 s (at boot or while running)
  *                SSID "Sarayu-Gateway" / password "sarayu123" -> http://192.168.4.1
  */
- 
+
 #include <WiFi.h>
 #include <WebServer.h>
 #include <HTTPClient.h>
@@ -32,6 +32,7 @@
 #include "net_manager.h"
 #include "mqtt_manager.h"
 #include "lte_mqtt_manager.h"
+#include "sim_guard.h"
 #include "modbus_handler.h"
 #include "modbus_tcp_handler.h"
 #include "gps_locator.h"
@@ -41,18 +42,19 @@
 NetworkConfig currentConfig, previousConfig;
 MqttSettings  mqttSettings;
 LocalSettings localSettings;
+LtePlanConfig ltePlan;
 
 // ─── Web server (AP portal) ──────────────────────────────────────────────────
 WebServer     server(80);
 bool          restartPending = false;
 unsigned long restartAt      = 0;
-        // needs `server` and the globals above
 
+// needs `server` and the globals above
 // ─── Objects ─────────────────────────────────────────────────────────────────
 MQTTManager   mqttManager;
 ModbusHandler modbusHandler;
 GpsLocator    gpsLocator;
-
+  
 // ─── LTE-mode routing helpers ────────────────────────────────────────────────
 // When mode == "lte" every MQTT operation is routed through LteMqttManager
 // (raw Quectel AT commands: QMTOPEN / QMTCONN / QMTPUBEX).
@@ -94,6 +96,11 @@ static void mqttLoop() {
 static void mqttPublish(const char* topic, const char* message) {
     if (_useLteMqtt()) lteMqttMgr.publish(topic, message);
     else               mqttManager.publish(topic, message);
+}
+
+static bool mqttPublishRetained(const char* topic, const char* message) {
+    if (_useLteMqtt()) return lteMqttMgr.publishRetained(topic, message);
+    return mqttManager.mqtt.publish(topic, message, true);
 }
 
 // ─── State ───────────────────────────────────────────────────────────────────
@@ -540,6 +547,78 @@ void mqttCallback(char* topic, uint8_t* payload, unsigned int length) {
         if (_useLteMqtt()) gpsLocator.handleRequest(mqttPublish);
         else               gpsLocator.handleRequest(mqttManager);
 
+    // 9a-2. LTE SIM data balance / plan / validity (BALANCE_TOPIC -> BALANCE_RESPONSE)
+    } else if (topicStr == BALANCE_TOPIC) {
+        String m = message;
+        m.trim();
+        Serial.printf("[Balance] rx payload=\"%s\" active=%s lteMqtt=%d\n",
+                      m.c_str(), netMgr.activeName(), _useLteMqtt() ? 1 : 0);
+        if (m == "1" || (m.startsWith("*") && m.endsWith("#"))) {
+            if (!_useLteMqtt()) {
+                mqttPublish(BALANCE_RESPONSE, "LTE not active");
+            } else {
+                const char* customCode = (m == "1") ? nullptr : m.c_str();
+                lteMqttMgr.startBalanceQuery(customCode);
+            }
+        }
+
+    // 9a-3. Configure LTE recharge plan (PLAN_TOPIC -> PLAN_RESPONSE)
+    // Format: "days,dailyMB,totalMB" (e.g. "28,1536,0"), "days,dailyMB", "days", or "0"/"clear".
+    } else if (topicStr == PLAN_TOPIC) {
+        String m = message;
+        m.trim();
+        String lo = m;
+        lo.toLowerCase();
+        if (lo == "0" || lo == "clear") {
+            clearLtePlanConfig();
+            lteMqttMgr.resetPlanCounters();
+            mqttPublish(PLAN_RESPONSE, "Plan cleared");
+        } else {
+            // Parse up to 3 comma-separated unsigned integers
+            long vals[3] = { 0, 0, 0 };
+            int count = 0;
+            bool valid = m.length() > 0;
+            bool done = false;
+            int pos = 0;
+            while (valid && count < 3) {
+                int comma = m.indexOf(',', pos);
+                String tok = (comma < 0) ? m.substring(pos) : m.substring(pos, comma);
+                tok.trim();
+                if (tok.length() == 0) { valid = false; break; }
+                for (size_t i = 0; i < tok.length(); i++) {
+                    if (!isDigit((unsigned char)tok[i])) { valid = false; break; }
+                }
+                if (!valid) break;
+                vals[count++] = tok.toInt();
+                if (comma < 0) { done = true; break; }
+                pos = comma + 1;
+            }
+            if (valid && done && count >= 1 &&
+                vals[0] >= 1 && vals[0] <= 3650) {
+                uint32_t utcNow = (lastKnownTime > 1600000000)
+                    ? (uint32_t)(lastKnownTime + ((millis() - lastKnownMillis) / 1000UL))
+                    : 0;
+                ltePlan.valid_days       = (uint16_t)vals[0];
+                ltePlan.daily_mb         = (count >= 2 && vals[1] >= 0) ? (uint32_t)vals[1] : 0;
+                ltePlan.total_mb         = (count >= 3 && vals[2] >= 0) ? (uint32_t)vals[2] : 0;
+                ltePlan.start_epoch      = utcNow;
+                ltePlan.day_num          = utcNow ? ((utcNow + 19800UL) / 86400UL) : 0;
+                ltePlan.total_bytes      = 0;
+                ltePlan.day_bytes        = 0;
+                ltePlan.last_modem_bytes = 0;
+                lteMqttMgr.resetPlanCounters();
+                saveLtePlanConfig();
+
+                String ack = "Plan saved: " + String(ltePlan.valid_days) + " days";
+                if (ltePlan.daily_mb > 0) ack += ", " + String(ltePlan.daily_mb) + " MB/day";
+                if (ltePlan.total_mb > 0) ack += ", " + String(ltePlan.total_mb) + " MB total";
+                mqttPublish(PLAN_RESPONSE, ack.c_str());
+            } else {
+                mqttPublish(PLAN_RESPONSE,
+                            "Invalid format. Send days,dailyMB,totalMB (e.g. 28,1536,0) or 0 to clear");
+            }
+        }
+
     // 9b. Timestamp sync response (Sarayu/Timestamp/res)
     } else if (topicStr == TIMESTAMP_TOPIC_RES) {
         time_t epoch = _parseIsoTimestampToEpoch(message);
@@ -694,6 +773,7 @@ void setup() {
     loadNetworkConfig();
     loadMqttSettings();
     loadLocalSettings();
+    loadLtePlanConfig();
     publishInterval = loadPublishInterval();
     if (loadVersion() != String(FIRMWARE_VERSION)) saveVersion(FIRMWARE_VERSION);   // keeps <ID>/Version honest after FOTA
     Serial.printf("[BOOT %lu ms] Settings loaded: net=%s pri=%s, broker=%s:%d (%s), interval=%lu ms, RTU=%s\n",
@@ -735,6 +815,7 @@ void setup() {
     lteMqttMgr.configure(mqttSettings);
     lteMqttMgr.setCallback(mqttCallback);
 
+    simGuardBegin();
     netMgr.begin();                                   // non-blocking: WiFi/Ethernet/LTE come up via sequential priority
     Serial.printf("[BOOT %lu ms] setup() complete\n", millis());
 }
@@ -798,6 +879,7 @@ void loop() {
 
     // ── Normal operation ─────────────────────────────────────────────────────
     netMgr.update();
+    simGuardUpdate();
     bool wifiOK = netMgr.wifiUp();
     bool ethOK  = netMgr.ethUp();
     bool lteOK  = netMgr.lteUp();
@@ -860,6 +942,7 @@ void loop() {
             wasDisconnected = false;
 
             mqttLoop();
+            simGuardFlush(mqttPublishRetained);
             // Non-blocking publish: handles its own timing and resumes a
             // multi-chunk cycle across iterations.
             // LTE path: publishData uses PubSubClient — not available on LTE.

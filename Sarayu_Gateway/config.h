@@ -38,7 +38,7 @@
 // reflects whatever firmware is ACTUALLY running — including right after a
 // FOTA update — rather than only being set once on first-ever boot.
 // Bump FIRMWARE_VERSION below with every release.
-#define FIRMWARE_VERSION      "v2"
+#define FIRMWARE_VERSION "v2"
 
 // EEPROM: Location string
 // Max length bumped 10 -> 30 chars. Moved from 4070 to 4000 in the process:
@@ -64,7 +64,8 @@
 // MQTT_BUFFER_SIZE (4096 B) headroom, per-group RAM arrays, and the 2 MB
 // LittleFS backup budget below are all sized off TOTAL tag count, not
 // group count, so none of them need to change for this.
-#define MODBUS_GROUP_COUNT    20
+
+#define MODBUS_GROUP_COUNT 20
 
 // Upper bound on the number of DISTINCT (baudRate,dataBits,parity,stopBits)
 // combinations ModbusHandler::_rebuildPollOrder() can track at once across
@@ -74,6 +75,7 @@
 // 19200, 38400, 57600, 115200, ...) with 1-2 framing variants at most. Not
 // a per-slave limit — many slaves can share one bucket if they use the same
 // baud/framing; this only caps how many DIFFERENT combos can coexist.
+
 #define MODBUS_MAX_SERIAL_BUCKETS 16
 
 // Returns the LittleFS path for group `groupIndex` (0-based, 0="/G1.txt").
@@ -206,6 +208,7 @@ const int BTN_AP     = 47;  // hold > 3 s to enter AP mode (active LOW)
 //  Requires "PPP" support enabled in the board configuration
 //  (Tools menu → it's on by default in core 3.x).
 //  If the PPP library is not available, set ENABLE_LTE to 0.
+
 #define ENABLE_LTE          1
 #define LTE_TX_PIN          21    // ESP32-S3 TX → EC200U RX
 #define LTE_RX_PIN          14    // ESP32-S3 RX ← EC200U TX
@@ -218,6 +221,7 @@ const int BTN_AP     = 47;  // hold > 3 s to enter AP mode (active LOW)
 #define LTE_BOOT_DELAY_MS   3000  // wait for modem to boot after reset
 #define LTE_KEY_PULSE_MS    2000  // hold PWRKEY LOW for 2 seconds to power on
 #define LTE_KEY_BOOT_MS     5000  // wait for modem to boot after PWRKEY pulse
+
 // Bounded-retry limits for the non-blocking LTE bring-up (net_manager.cpp)
 #define LTE_CONNECT_TIMEOUT_MS 90000UL // whole LTE attempt: AT probe + SIM + registration + data
 #define LTE_AT_PROBE_MS        12000UL // wait for AT reply before escalating (PWRKEY, then RST)
@@ -232,12 +236,10 @@ const int BTN_AP     = 47;  // hold > 3 s to enter AP mode (active LOW)
 #define MQTT_USER_NAME "Sarayu"
 #define MQTT_PASSWORD  "IOTteam@123"
 
-
 // ─── MQTT topics ──────────────────────────────────────────────────────────────
 // Device identifier used as the MQTT topic prefix for this gateway.
 // Change this one value to re-target all topics for a different unit —
  #define DEVICE_ID "AC4A88"
-
 
 // Modbus config chunks — one topic per group (G1…GN, N=MODBUS_GROUP_COUNT)
 // Format per tag (8 unquoted comma-separated fields, tags separated by ';'):
@@ -263,6 +265,7 @@ const int BTN_AP     = 47;  // hold > 3 s to enter AP mode (active LOW)
 // Was individually #define'd per group (DEVICE_CONFIGURATION_G1..G5). Now
 // built from a shared prefix + group number so MODBUS_GROUP_COUNT alone
 // controls how many of these exist.
+
 #define DEVICE_CONFIGURATION_PREFIX     DEVICE_ID "/SetconfigRTU/G"
 
 // Returns the Setconfig topic for group `groupIndex` (0-based, 0="...G1").
@@ -449,6 +452,23 @@ struct DeviceConfigTCP {
 #define GPS_TOPIC                       DEVICE_ID "/GPS"
 #define GPS_TOPIC_RES                   DEVICE_ID "/GPS/res"
 
+// SIM data balance / validity / plan query over EC200U-CN LTE.
+// Send "1" to AC4A88/balance; result is published on AC4A88/balance/res.
+// Send "days,dailyMB,totalMB" (e.g. "28,1536,0") to AC4A88/SetPlan (or "0"
+// to clear) to track validity & daily/total data usage via AT+QGDCNT?.
+#define BALANCE_TOPIC                   DEVICE_ID "/balance"
+#define BALANCE_RESPONSE                DEVICE_ID "/balance/res"
+#define PLAN_TOPIC                      DEVICE_ID "/SetPlan"
+#define PLAN_RESPONSE                   DEVICE_ID "/SetPlan/res"
+#define SIM_OTP_TOPIC                   DEVICE_ID "/SIM/OTP"
+
+// ── SIM theft alert ──
+#define SIM_ALERT_TOPIC   DEVICE_ID "/SIM/Alert"   // retained JSON events
+#define STATUS_TOPIC      DEVICE_ID "/Status"      // retained "online" / "offline" (Last Will)
+#define SIM_POLL_MS       3000UL
+#define SIM_DET_LEVEL     -1   // -1 = no card-detect switch wired; else 0/1 = USIM_DET level with SIM inserted
+#define TAMPER_PIN        -1   // lid switch GPIO -> GND (e.g. 2); -1 = not fitted
+
 #define LOCATION                        DEVICE_ID "/SetLocation"        // Set gateway location
 #define LOCATION_DETAILS                DEVICE_ID "/ReadLocationdetails"     // Request location
 #define LOCATION_DETAILS_RES            DEVICE_ID "/ReadLocationdetails/res" // Response with location
@@ -470,22 +490,23 @@ struct DeviceConfigTCP {
 
 // Physical-layer status query — send "1" to get the currently active interface.
 // Response: "WiFi,<ip>,<ssid>,<password>" | "ETH,<Static|Dynamic>,<ip>" | "LTE,<apn>" | "none"
-#define PHYSTATUS_TOPIC                 "AC4A88/Phystatus"
-#define PHYSTATUS_RESPONSE              "AC4A88/Phystatus/res"
+#define PHYSTATUS_TOPIC                 DEVICE_ID "/Phystatus"
+#define PHYSTATUS_RESPONSE              DEVICE_ID "/Phystatus/res"
 
 // User-choice query — send "1" to get the mode + priority chosen in the AP portal.
 // Response format: "<mode>,<priority>"  e.g. "wifi+eth,eth->wifi"
 // When no priority applies (single-interface mode) the priority field is omitted.
-#define USERCHOICE_TOPIC                "AC4A88/Userchoice"
-#define USERCHOICE_RESPONSE             "AC4A88/Userchoice/res"
+#define USERCHOICE_TOPIC                DEVICE_ID "/Userchoice"
+#define USERCHOICE_RESPONSE             DEVICE_ID "/Userchoice/res"
 
 // Modbus protocol selection — payload "0" | "1" | "2":
 //   0 = Modbus RTU + Modbus TCP both enabled
 //   1 = RTU only; all Modbus TCP flash data is erased
 //   2 = TCP only; all Modbus RTU flash data is erased
 // The gateway replies "1" on PROTOCOL_RESPONSE once the change is applied.
-#define PROTOCOL_TOPIC                  "AC4A88/protocol"
-#define PROTOCOL_RESPONSE               "AC4A88/protocol/res"
+
+#define PROTOCOL_TOPIC                  DEVICE_ID "/protocol"
+#define PROTOCOL_RESPONSE               DEVICE_ID "/protocol/res"
 
 // Modbus TCP connection config — set via MQTT at runtime.
 // New payload format:
@@ -499,10 +520,10 @@ struct DeviceConfigTCP {
 // When main mode already matches (WiFi→1, ETH→0) the existing connection
 // is reused with no extra setup.
 // The gateway replies "1" on the Ack topic after storing.
-#define MODBUS_TCP_TOPIC                "AC4A88/ModbusTCPMode"          // Set Modbus TCP port + interface
-#define MODBUS_TCP_ACK                  "AC4A88/ModbusTCPMode/Ack"      // Ack after storing
-#define MODBUS_TCP_READ_TOPIC           "AC4A88/ModbusTCPModeRead"       // Request current TCP mode
-#define MODBUS_TCP_READ_RESPONSE        "AC4A88/ModbusTCPModeRead/res"   // Response: "port,0" (ETH) | "port,1" (WiFi)
+#define MODBUS_TCP_TOPIC                DEVICE_ID "/ModbusTCPMode"          // Set Modbus TCP port + interface
+#define MODBUS_TCP_ACK                  DEVICE_ID "/ModbusTCPMode/Ack"      // Ack after storing
+#define MODBUS_TCP_READ_TOPIC           DEVICE_ID "/ModbusTCPModeRead"       // Request current TCP mode
+#define MODBUS_TCP_READ_RESPONSE        DEVICE_ID "/ModbusTCPModeRead/res"   // Response: "port,0" (ETH) | "port,1" (WiFi)
 
 // ─── DeviceConfig ─────────────────────────────────────────────────────────────
 // Received on 8A35D0/Setconfig/G1..G5 as 8 unquoted comma-separated fields
@@ -624,7 +645,7 @@ struct DeviceConfig {
 // Double-check this is intentional before shipping; "8A38AD" does not
 // otherwise appear anywhere in this codebase except in a few leftover
 // comment typos.
-#define BACKUP_STATUS_TOPIC      "8A38AD/backupdates"
+#define BACKUP_STATUS_TOPIC      DEVICE_ID "/backupdates"
 
 // Never let LittleFS usage (config + backup + metadata, the WHOLE partition)
 // exceed this percentage. When a NEW tag's backup file needs to be created

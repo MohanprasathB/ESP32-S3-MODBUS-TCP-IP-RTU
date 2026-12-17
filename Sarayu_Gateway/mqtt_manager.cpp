@@ -51,12 +51,13 @@ bool MQTTManager::reconnect() {
     bool ok;
     if (_s.usesAuth()) {
         ok = mqtt.connect(clientId.c_str(), _s.username.c_str(), _s.password.c_str(),
-                          NULL, 0, 0, NULL, true);
+                          STATUS_TOPIC, 1, true, "offline", true);
     } else {
-        ok = mqtt.connect(clientId.c_str(), NULL, NULL, NULL, 0, 0, NULL, true);
+        ok = mqtt.connect(clientId.c_str(), NULL, NULL, STATUS_TOPIC, 1, true, "offline", true);
     }
 
     if (ok) {
+        mqtt.publish(STATUS_TOPIC, "online", true);
         Serial.printf("[MQTT] subscribing %d RTU + %d TCP group topics, freeHeap=%u\n",
                       MODBUS_GROUP_COUNT * 3, MODBUS_GROUP_COUNT * 3, (unsigned)ESP.getFreeHeap());
 
@@ -102,6 +103,8 @@ bool MQTTManager::reconnect() {
         mqtt.subscribe(USERCHOICE_TOPIC);        yield();
         mqtt.subscribe(PROTOCOL_TOPIC);          yield();
         mqtt.subscribe(GPS_TOPIC);              yield();
+        mqtt.subscribe(BALANCE_TOPIC);          yield();
+        mqtt.subscribe(PLAN_TOPIC);             yield();
         mqtt.subscribe(TIMESTAMP_TOPIC_RES);    yield();
         mqtt.subscribe(FOTA_TOPIC);             yield();
 

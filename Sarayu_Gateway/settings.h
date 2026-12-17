@@ -56,10 +56,24 @@ struct LocalSettings {
     uint8_t  tcp_iface = 0;      // 0=ETH (default)  1=WiFi — set via ModbusTCPMode
 };
 
+// ---- LTE recharge plan & local usage tracking (NVS "lteplan") -----------------
+struct LtePlanConfig {
+    uint16_t valid_days       = 0;      // 0 = no recharge plan configured
+    uint32_t daily_mb         = 0;      // daily quota in MB (0 = none)
+    uint32_t total_mb         = 0;      // total plan quota in MB (0 = none)
+    uint32_t start_epoch      = 0;      // UTC unix epoch when plan started (0 = awaiting time sync)
+    uint32_t day_num          = 0;      // IST calendar day ((utc + 19800) / 86400)
+    uint64_t total_bytes      = 0;      // cumulative cellular bytes since plan start
+    uint64_t day_bytes        = 0;      // cumulative cellular bytes today (IST)
+    uint64_t last_modem_bytes = 0;      // last AT+QGDCNT? (sent + recv) reading
+    bool     reset_pending    = false;  // reset AT+QGDCNT=0 when LTE serial comes up
+};
+
 extern NetworkConfig currentConfig;
 extern NetworkConfig previousConfig;
 extern MqttSettings  mqttSettings;
 extern LocalSettings localSettings;
+extern LtePlanConfig ltePlan;
 
 // Protocol selection helpers (AC4A88/protocol): 0=both, 1=RTU only, 2=TCP only.
 inline bool rtuProtocolOn() { return localSettings.protocol == 0 || localSettings.protocol == 1; }
@@ -272,20 +286,63 @@ inline unsigned long loadPublishInterval() {
 inline void savePublishInterval(unsigned long ms) {
     Preferences p; p.begin("edge485", false); p.putUInt("pubint", (uint32_t)ms); p.end();
 }
+
 inline String loadLocation() {
     Preferences p; p.begin("edge485", true);
     String s = p.getString("location", "company"); p.end(); return s;
 }
+
 inline void saveLocation(const String& loc) {
     if (loc.length() > 30) return;           // same 30-char limit as the EEPROM version
     Preferences p; p.begin("edge485", false); p.putString("location", loc); p.end();
 }
+
 inline String loadVersion() {
     Preferences p; p.begin("edge485", true);
     String s = p.getString("version", ""); p.end(); return s;
 }
+
 inline void saveVersion(const String& v) {
     Preferences p; p.begin("edge485", false); p.putString("version", v); p.end();
+}
+
+// ───────────────────────── lteplan (AT+QGDCNT? tracker) ───────────────────────
+inline void loadLtePlanConfig() {
+    Preferences p;
+    p.begin("lteplan", true);
+    ltePlan.valid_days       = p.getUShort("vdays", 0);
+    ltePlan.daily_mb         = p.getUInt("dmb", 0);
+    ltePlan.total_mb         = p.getUInt("tmb", 0);
+    ltePlan.start_epoch      = p.getUInt("sepoch", 0);
+    ltePlan.day_num          = p.getUInt("dnum", 0);
+    ltePlan.total_bytes      = p.getULong64("tbytes", 0);
+    ltePlan.day_bytes        = p.getULong64("dbytes", 0);
+    ltePlan.last_modem_bytes = p.getULong64("lmb", 0);
+    ltePlan.reset_pending    = p.getBool("rstp", false);
+    p.end();
+}
+
+inline void saveLtePlanConfig() {
+    Preferences p;
+    p.begin("lteplan", false);
+    p.putUShort ("vdays",  ltePlan.valid_days);
+    p.putUInt   ("dmb",    ltePlan.daily_mb);
+    p.putUInt   ("tmb",    ltePlan.total_mb);
+    p.putUInt   ("sepoch", ltePlan.start_epoch);
+    p.putUInt   ("dnum",   ltePlan.day_num);
+    p.putULong64("tbytes", ltePlan.total_bytes);
+    p.putULong64("dbytes", ltePlan.day_bytes);
+    p.putULong64("lmb",    ltePlan.last_modem_bytes);
+    p.putBool   ("rstp",   ltePlan.reset_pending);
+    p.end();
+}
+
+inline void clearLtePlanConfig() {
+    ltePlan = LtePlanConfig();
+    Preferences p;
+    p.begin("lteplan", false);
+    p.clear();
+    p.end();
 }
 
 #endif

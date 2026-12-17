@@ -1,6 +1,3 @@
-// Web Server Handlers
-// HTML stored in Flash memory (PROGMEM) to save RAM
-
 #pragma once
 #include <pgmspace.h>
 #include <WebServer.h>

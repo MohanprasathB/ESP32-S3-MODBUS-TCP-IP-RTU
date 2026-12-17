@@ -62,9 +62,16 @@ public:
     // the sequential WiFi -> Ethernet -> LTE rotation will not shut it down.
     void holdSecondary(bool eth, bool wifi) { _holdEth = eth; _holdWifi = wifi; }
 
+    // Pause periodic AT+QIACT? health polling while LteMqttManager owns the
+    // modem UART for a multi-step USSD/SMS balance exchange.
+    void setLteBusy(bool busy) { _lteBusy = busy; }
+
     bool wifiUp() const;
     bool ethUp()  const;
     bool lteUp()  const;
+
+    bool modemReady() const;   // modem UART is up and answering
+    void dropLte();            // mark LTE lost at once (SIM removed)
 
     // Physical-link status that ignores the _useXxx mode flags — used for the
     // secondary Modbus-TCP interface when the main data mode is LTE.
@@ -89,6 +96,7 @@ private:
     bool _ethStarted = false;
     bool _holdEth  = false;          // keep ETH up for Modbus TCP (see holdSecondary)
     bool _holdWifi = false;          // keep WiFi up for Modbus TCP
+    bool _lteBusy  = false;          // pause health checks during USSD/SMS query
     unsigned long _ethStartMs = 0;   // when ETH.begin() last ran
     unsigned long _lastWifiTry = 0;
     unsigned long _lastEthTry = 0;
